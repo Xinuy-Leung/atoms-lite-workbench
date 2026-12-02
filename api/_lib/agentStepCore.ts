@@ -44,10 +44,37 @@ function resolveEndpoint(rawBaseUrl?: string): string {
 
 function resolveTimeoutMs(stepType: StepType, rawTimeout?: string): number {
   const parsed = rawTimeout ? Number(rawTimeout) : NaN;
-  if (Number.isFinite(parsed) && parsed >= 3000 && parsed <= 180_000) {
+  if (Number.isFinite(parsed) && parsed >= 3000 && parsed <= 300_000) {
     return Math.round(parsed);
   }
   return stepType === 'plan' ? DEFAULT_PLAN_TIMEOUT_MS : DEFAULT_CODE_TIMEOUT_MS;
+}
+
+type EdgeOneFetchInit = RequestInit & {
+  eo?: {
+    timeoutSetting?: {
+      connectTimeout?: number;
+      readTimeout?: number;
+      writeTimeout?: number;
+    };
+  };
+};
+
+function sanitizeErrorText(raw: string): string {
+  return raw
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+function formatErrorDetail(err: unknown): { errorType: string; summary: string } {
+  const isAbort = err instanceof Error && err.name === 'AbortError';
+  const errorType = isAbort ? 'timeout' : err instanceof Error && err.name ? err.name : 'unknown_error';
+  const msg = err instanceof Error ? sanitizeErrorText(err.message) : sanitizeErrorText(String(err));
+  const summary = msg && msg !== errorType ? `${errorType}: ${msg}` : errorType;
+  return { errorType, summary };
 }
 
 function logDiagnostic(info: {
@@ -56,6 +83,7 @@ function logDiagnostic(info: {
   durationMs: number;
   status: number | null;
   errorType: string;
+  detail?: string;
 }): void {
   console.warn('[agentStepCore] fallback:', info);
 }
@@ -298,6 +326,104 @@ function extractTokens(payload: unknown): number | undefined {
   return sum > 0 ? sum : undefined;
 }
 
+function parseNonStreamJson(raw: string): { content: string; tokens?: number } {
+  const data = JSON.parse(raw) as Record<string, unknown>;
+  const choices = Array.isArray(data.choices) ? data.choices : [];
+  const first = choices[0] as Record<string, unknown> | undefined;
+  const message = first?.message as Record<string, unknown> | undefined;
+  const content = typeof message?.content === 'string' ? message.content : '';
+  return { content, tokens: extractTokens(data) };
+}
+
+function consumeSseLine(
+  line: string,
+  parts: string[],
+  onTokens: (t: number) => void,
+): boolean {
+  const trimmed = line.replace(/\r$/, '').trim();
+  if (!trimmed || trimmed.startsWith(':')) return false;
+  if (!trimmed.startsWith('data:')) return false;
+
+  const payload = trimmed.slice(5).trim();
+  if (!payload) return false;
+  if (payload === '[DONE]') return true;
+
+  try {
+    const chunk = JSON.parse(payload) as Record<string, unknown>;
+    const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+    const first = choices[0] as Record<string, unknown> | undefined;
+    const delta = first?.delta as Record<string, unknown> | undefined;
+    const message = first?.message as Record<string, unknown> | undefined;
+    const piece =
+      typeof delta?.content === 'string'
+        ? delta.content
+        : typeof message?.content === 'string'
+          ? message.content
+          : '';
+    if (piece) parts.push(piece);
+    const chunkTokens = extractTokens(chunk);
+    if (chunkTokens !== undefined) onTokens(chunkTokens);
+  } catch {
+    // Ignore malformed or partial keep-alive SSE payloads.
+  }
+  return false;
+}
+
+async function readUpstreamResponse(response: Response): Promise<{ content: string; tokens?: number }> {
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!response.body) {
+    return parseNonStreamJson(await response.text());
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  let buffer = '';
+  let tokens: number | undefined;
+  let isSse = contentType.includes('text/event-stream');
+  let doneSignal = false;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    if (!isSse && !contentType.includes('application/json')) {
+      const head = buffer.trimStart();
+      if (head.startsWith('data:') || head.startsWith('event:') || head.startsWith(':')) {
+        isSse = true;
+      }
+    }
+
+    if (isSse) {
+      let idx = buffer.indexOf('\n');
+      while (idx !== -1) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        if (consumeSseLine(line, parts, (t) => { tokens = t; })) {
+          doneSignal = true;
+          break;
+        }
+        idx = buffer.indexOf('\n');
+      }
+      if (doneSignal) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+  }
+
+  buffer += decoder.decode();
+  if (isSse) {
+    if (!doneSignal && buffer.trim()) {
+      consumeSseLine(buffer, parts, (t) => { tokens = t; });
+    }
+    return { content: parts.join(''), tokens };
+  }
+
+  return parseNonStreamJson(buffer);
+}
+
 export function normalizeStepRequest(raw: unknown): AgentStepRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -347,7 +473,7 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(endpoint, {
+    const fetchInit: EdgeOneFetchInit = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -356,10 +482,19 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
       body: JSON.stringify({
         model,
         temperature: req.stepType === 'plan' ? 0.2 : 0.3,
+        stream: true,
         messages: buildMessages(req),
       }),
       signal: controller.signal,
-    });
+      eo: {
+        timeoutSetting: {
+          connectTimeout: 10_000,
+          readTimeout: timeoutMs,
+          writeTimeout: 60_000,
+        },
+      },
+    };
+    const response = await fetch(endpoint, fetchInit);
 
     if (!response.ok) {
       logDiagnostic({
@@ -369,14 +504,10 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
         status: response.status,
         errorType: 'http_error',
       });
-      return buildFallbackResponse(req, `模型返回 HTTP ${response.status}`, startedAt);
+      return buildFallbackResponse(req, `模型返回 HTTP ${response.status}（http_error）`, startedAt);
     }
 
-    const data = (await response.json()) as Record<string, unknown>;
-    const choices = Array.isArray(data.choices) ? data.choices : [];
-    const first = choices[0] as Record<string, unknown> | undefined;
-    const message = first?.message as Record<string, unknown> | undefined;
-    const content = typeof message?.content === 'string' ? message.content : '';
+    const { content, tokens } = await readUpstreamResponse(response);
 
     if (!content.trim()) {
       logDiagnostic({
@@ -386,10 +517,9 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
         status: response.status,
         errorType: 'empty_content',
       });
-      return buildFallbackResponse(req, '模型返回为空', startedAt);
+      return buildFallbackResponse(req, '模型返回为空（empty_content）', startedAt);
     }
 
-    const tokens = extractTokens(data);
     const provider = `llm:${model}`;
     const durationMs = Math.max(1, Date.now() - startedAt);
 
@@ -403,7 +533,7 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
           status: response.status,
           errorType: 'invalid_plan_json',
         });
-        return buildFallbackResponse(req, '方案 JSON 解析失败', startedAt);
+        return buildFallbackResponse(req, '方案 JSON 解析失败（invalid_plan_json）', startedAt);
       }
       return {
         stepType: 'plan',
@@ -425,7 +555,7 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
         status: response.status,
         errorType: 'invalid_html_output',
       });
-      return buildFallbackResponse(req, 'HTML 结构校验失败', startedAt);
+      return buildFallbackResponse(req, 'HTML 结构校验失败（invalid_html_output）', startedAt);
     }
 
     return {
@@ -438,16 +568,20 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
       durationMs,
     };
   } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    const errorType = isAbort ? 'timeout' : err instanceof Error ? err.name : 'unknown_error';
+    const { errorType, summary } = formatErrorDetail(err);
     logDiagnostic({
       stepType: req.stepType,
       model,
       durationMs: Math.max(1, Date.now() - startedAt),
       status: null,
       errorType,
+      detail: summary,
     });
-    return buildFallbackResponse(req, isAbort ? `模型超时（>${timeoutMs}ms）` : '模型请求异常', startedAt);
+    const reason =
+      errorType === 'timeout'
+        ? `模型超时（>${timeoutMs}ms, timeout）`
+        : `模型请求异常（${summary}）`;
+    return buildFallbackResponse(req, reason, startedAt);
   } finally {
     clearTimeout(timer);
   }
