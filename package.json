@@ -1,5 +1,7 @@
 {
-  "name": "shadcnui",
+  "name": "atoms-lite-workbench",
+  "private": true,
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

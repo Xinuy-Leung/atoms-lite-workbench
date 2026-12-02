@@ -13,8 +13,9 @@ import { webSdkEntityUpdateGuard } from './plugins/web-sdk-entity-update-guard';
 import { overviewHtmlPlaceholders, pageMetadata } from './plugins/overview-metadata';
 import { handleAgentStep, normalizeStepRequest } from './api/_lib/agentStepCore';
 
-process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'shadcnui';
-process.env.VITE_APP_DESCRIPTION ??= process.env.OVERVIEW_DESCRIPTION ?? 'Atoms Generated Project';
+process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'Atoms-Lite';
+process.env.VITE_APP_DESCRIPTION ??=
+  process.env.OVERVIEW_DESCRIPTION ?? '轻量 AI Native 应用生成工作台，无需登录即可编排、预览、源码下载与版本回退。';
 process.env.VITE_APP_LOGO_URL ??= process.env.OVERVIEW_LOGO_URL ?? '/favicon.svg';
 
 function ensureBuildOutDir() {
@@ -98,7 +99,7 @@ export default defineConfig(({ command, mode }) => {
       atoms(),
       ensureBuildOutDir(),
       Sitemap({
-        hostname: 'https://atoms.template.com',
+        hostname: process.env.SITE_URL || 'https://atoms-lite-workbench.edgeone.app',
         lastmod: getSitemapLastmod(),
         readable: true,
         generateRobotsTxt: true,
@@ -120,12 +121,6 @@ export default defineConfig(({ command, mode }) => {
     server: {
       host: '0.0.0.0', // Listen on all network interfaces.
       port: parseInt(process.env.VITE_PORT || '3000'),
-      proxy: {
-        '/api': {
-          target: `http://localhost:${process.env.BACKEND_PORT || '8000'}`,
-          changeOrigin: true,
-        },
-      },
       watch: { usePolling: true, interval: 600 },
     },
     build: {

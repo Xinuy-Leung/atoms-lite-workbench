@@ -1,152 +1,59 @@
-# Shadcn-UI Template Usage Instructions
+# Atoms-Lite Workbench (`atoms-lite-workbench`)
 
-## technology stack
+轻量 AI Native 应用生成与自愈工作台。无需登录注册，支持通过结构化三阶段 SOP（`01 PM & Architect → 02 Full-Stack Engineer → 03 QA & Self-Eval`）将自然语言需求或内置预设场景转化为可交互的单文件 HTML+CSS+JS 应用，并在受控沙箱中完成实时预览、错误自愈与版本快照回退。
 
-This project is built with:
+## 核心特性
 
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
+- **开箱即用**：零登录拦截，内置「团队轻量任务看板」「个人收支记账助手」「活动报名与签到管理页」3 个预设场景，默认开启「自动推进 01→02→03」一键跑通。
+- **结构化交接与可控微调**：每阶段保留可折叠的 `Handoff Packet` 交接包与手动微调/锁定/局部重跑入口；降级时左栏阶段卡片同步显示琥珀色「已降级」状态与原因。
+- **同源无状态代理与平滑降级**：所有大模型请求经 `/api/agent/step` 转发，`LLM_API_KEY` 仅保存在服务端环境变量中；未配置密钥、超时或格式不可用时平滑降级至本地引擎，保证零冷场。
+- **沙箱监控、有限次自愈与门禁**：`<iframe>` `srcDoc` 注入唯一 `runId`，上报首屏渲染耗时 `renderMs` 与运行时异常；自动触发最多 2 次定向自愈修复，并执行「结构完整性 / 运行时零报错 / 交互元素就绪」3 条确定性门禁。
+- **本地持久化与快照淘汰**：`localStorage` 250ms 防抖持久化与配额超限自动裁剪重试，单项目最多保留最近 5 个不可变快照，支持源码查看与 `.html` 导出。
 
-All shadcn/ui components have been downloaded under `@/components/ui`.
+## 技术栈
 
-## File Structure
+- React 18 + Vite 5 + TypeScript + Tailwind CSS + shadcn/ui
+- 同源无状态代理：Vite Dev 中间件 / 腾讯云 EdgeOne Pages Functions（`functions/api/agent/step.ts`） / Vercel Serverless（`api/agent/step.ts`）
 
-- `index.html` - HTML entry point
-- `vite.config.ts` - Vite configuration file
-- `tailwind.config.ts` - Tailwind CSS configuration file
-- `package.json` - NPM dependencies and scripts
-- `src/main.tsx` - Project entry point
-- `src/App.tsx` - Router shell (imports pages and sets up routes)
-- `src/pages/Index.tsx` - Main page entry point for `/` by default; replace the placeholder page here unless you explicitly reroute `/` elsewhere
-- `src/index.css` - Existing CSS configuration
+## 本地开发
 
-## Components
+```bash
+# 1. 安装依赖（推荐使用 pnpm，亦可用 npm）
+pnpm install
 
-- All shadcn/ui components are pre-downloaded and available at `@/components/ui`
+# 2. 复制环境变量模板并按需填写大模型密钥（未配置时自动降级本地预设引擎）
+cp .env.example .env.local
 
-## Styling
-
-- Add global styles to `src/index.css` or create new CSS files as needed
-- Use Tailwind classes for styling components
-
-## Design workflow
-
-For a new frontend, create `DESIGN.md` before writing application code:
-
-1. If `DESIGN.md` already exists, read and follow it instead of overwriting it.
-2. Otherwise, derive the design from the original requirement and supplied theme or references. Use the workspace-relative path `DESIGN.md`, without another design file.
-3. Keep the design concise without omitting concrete, requirement-specific visual decisions. Do not spend tool calls counting tokens.
-4. Implement the smallest complete product using this specification. Do not reread a file you just wrote unless exact text is needed later.
-
-### Design principles
-
-**DESIGN.md turns vague aesthetic preferences into concrete constraints the Agent can implement.**
-
-- Color sets the mood, typography sets the voice, radii define the shape language, components enable reuse, layout establishes rhythm, and do/don't rules keep the design on course.
-- **Precision and control improve visual quality.** Specify HEX colors, pixel values, font weights, radii, and spacing rhythms so the implementation is attractive and consistent.
-- Good design comes from **coordinated choices** across color, type, spacing, radii, and hierarchy. Decide what the product should and should not feel like before specifying individual elements; adding features is not a substitute.
-
-### Be bold, creative, and distinctive
-
-**Pursue a recognizable visual identity.** Make confident, memorable choices without sacrificing usability or accessibility:
-
-1. **Choose expressive colors**: Go beyond neutral gray with a small primary-color accent. Select a palette with mood and identity: saturated contrasts, large areas drenched in brand color, or carefully tuned warm/cool neutrals with an unexpected accent. Provide a complete color scale while maintaining contrast and a 60/30/10 visual balance.
-2. **Choose typography deliberately**: Avoid reflexively picking overused safe fonts such as Inter or default serif display faces. Match the product's voice with fonts that have distinctive x-heights, stroke contrast, or terminals; headings may use a strong display face. Name specific web fonts that can be loaded for free.
-3. **Give the layout a point of view**: Do not default to centered stacks of cards. Consider asymmetric compositions (70/30 or 80/20 columns), rhythmic whitespace, one dominant visual per screen, or an explicit Swiss/brutalist grid. Give the hero a clear visual statement instead of an undistinguished centered column.
-4. **Avoid generic AI aesthetics without overcorrecting**:
-   - Avoid these overused defaults: dark backgrounds with blue-purple gradients, cards with colored left borders, excessive glassmorphism, or warm beige with serif headings and spacious editorial layouts applied to every product.
-   - These are **not absolute bans**. If the industry or context calls for a style, use it and explain in `Direction & Layout` why it fits this specific product. A space or technology product may suit a cool dark palette; a literary magazine may suit beige and serifs. Avoid choices made by default without a reason.
-   - **For blue, indigo, or purple primary palettes**, avoid the generic AI-product look: Orbitron/Exo/Rajdhani-style technology fonts, glowing or gradient-bordered cards, and dashboard layouts combining icon grids with monospace type. These colors can instead feel academic, oceanic, nocturnal, luxurious, or calmly restrained.
-
-**Bold choices must form a coherent system**: colors, type, spacing, and radii should work together and follow the product's industry, audience, and mood. Do not add effects merely to show off. Preserve usability, readability, and accessibility.
-
-### Let the product determine the style
-
-Before writing the specification, choose an **explicit visual direction** and record it in `Direction & Layout`:
-
-1. **Use the industry and context to guide the emphasis**. These examples illustrate the reasoning; do not copy them mechanically:
-   - Finance / trading / data tools: high information density, calm restraint, possibly dark or neutral colors, sans-serif type, minimal decoration.
-   - Developer tools / technical communities: monospace accents, clear contrast, function first, possibly a dark palette.
-   - Children / games / education: saturated colors, rounded forms, playful illustrations, expressive motion.
-   - Luxury / fashion: strong contrast, large imagery, minimalism, possibly pure black and white.
-   - Travel / lifestyle / content: photography-led, warm, potentially editorial.
-   - Marketing landing pages: a strong hero, distinctive primary color, conversion-focused hierarchy.
-2. **Do not assume a background palette**: pure white, warm white, cool gray, dark colors, brand colors, gradients, and imagery are all candidates. Choose based on the product's character.
-3. **Do not assume a type category**: serif, grotesk, geometric sans, humanist sans, mono, and display are all candidates. Choose based on the product's voice.
-4. Ask: **"Would this DESIGN.md still fit if I replaced the product name with one from a completely different industry?"** If so, it is too generic; revise it to make the decisions specific to this product.
-
-Specify concrete HEX values, font sizes/weights/line heights, spacing, radii, and relevant motion duration/easing rather than aesthetic adjectives alone.
-
-### Required DESIGN.md structure
-
-Use the following four sections with `##` headings. Cover every category below with concrete, product-specific decisions; briefly explain anything that does not apply. Record each decision once and reference shared tokens. Do not add alternatives, requirement recaps, tutorials, code samples, or repeated page-by-page specifications.
-
-- `Direction & Layout`:
-  - Define the product's purpose, mood, first visual signal, and what it should and should not feel like. Name one defining visual idea implemented in the first screen and one concrete visual reference (supplied first; never claim to have inspected an unopened reference).
-  - Specify the focal point, information hierarchy, hero composition, maximum content width, grid columns, content density, section spacing, card gaps, and whitespace rhythm. Give brand surfaces identity while keeping operational controls and product comparisons predictable.
-  - Define mobile/tablet/desktop breakpoints and how the hero, navigation, and grids rearrange, padding changes, and image ratios adapt.
-  - Include explicit do/don't rules: required visual features, prohibited colors or usages, unacceptable component substitutions, and layouts or generic AI styles to avoid for this product.
-- `Tokens`:
-  - Colors: provide HEX values and semantic uses for primary/accent colors, backgrounds, surface layers, text hierarchy, and status colors. State where accents should remain scarce and include light/dark variants only when applicable.
-  - Typography: name available, freely loadable fonts with fallbacks and describe their character. Specify font family, size, weight, and line height for headings, body text, buttons, and captions, including display scale and text density.
-  - Spacing and shapes: define the spacing scale and concrete radii for required buttons, cards, images, and inputs; state whether icon buttons are circular and describe the overall shape language.
-  - Elevation and depth: define how borders, shadows, color blocks, blur, or glass effects establish hierarchy. Give applicable border/shadow values and layering rules for overlays and sticky elements.
-- `Shared Patterns & States`:
-  - List only the core reusable components and layouts this product needs. For each, define its purpose, meaningful variants, background, typography, radius, padding, border/shadow, and prohibited misuse by referring to shared tokens.
-  - Specify applicable hover, active, disabled, loading, empty, and error states and required interactions. Do not invent components or states merely to fill a checklist.
-  - Motion: define its intensity, duration, and easing, how required hover/press, accordion, carousel, or reveal interactions move, and where motion is inappropriate. Keep primary content visible on initial render, including when scrolling or animation scripts do not run.
-  - Accessibility: specify minimum click/tap target sizes, contrast requirements, focus-ring styling, keyboard navigation, accessible names for icon buttons, and form error feedback where applicable.
-- `Media`:
-  - Plan relevant imagery for visually led pages even without an explicit image request. State whether real imagery is essential and choose photography, illustration, 3D, screenshots, avatars, or data graphics as appropriate. Explicitly state whether abstract gradients or SVG substitutes are acceptable.
-  - Record each needed asset's purpose, source, style, aspect ratio/crop, placement, full-bleed behavior, and text-overlay constraints; reuse shared direction rather than duplicating long descriptions.
-  - Respect supplied designs/assets, prioritize the main visual, and choose quantity by content needs, not a fixed quota. Generate missing assets with the `image-generation` Skill and use the completed assets; verify references and placement before delivery. Operational interfaces may briefly explain why imagery is unnecessary.
-
-Keep all requested capabilities and their necessary implementation details, but do not add routes, features, entities, controls, or files merely to make the product seem more complete. Reuse patterns with data/configuration; do not replace required differences with generic placeholders.
-
-Primary content must be visible on initial render; do not depend on scrolling or `IntersectionObserver` to remove default `opacity: 0` or `visibility: hidden` states. In the existing validation pass, check the first-screen focal point, defining idea, usability, and mobile hierarchy. Fix concrete mismatches without adding a separate design-review loop or claiming unperformed visual checks.
-
-## Development
-
-- Import components from `@/components/ui` in your React components
-- Customize the UI by modifying the Tailwind configuration
-- Do not stop after editing isolated components or only `src/App.tsx`. The default template homepage lives in `src/pages/Index.tsx`, and leaving `Welcome to Atoms` there means the app is still unfinished.
-- Completion check: either replace `src/pages/Index.tsx` with your real homepage, or update the `/` route in `src/App.tsx` so the live homepage no longer renders the default placeholder page.
-
-### Hot updates
-
-`plugins/react-hmr-guard.ts` uses Vite's development hooks to reload the page when
-component names, export bindings, or wrapper/declaration types change. This avoids
-stale React Refresh boundaries without patching `@vitejs/plugin-react-swc`.
-These structural changes reset page state; ordinary component body edits continue
-through Fast Refresh. The guard does not run in production builds.
-
-## Note
-
-- The `@/` path alias points to the `src/` directory
-- Do NOT modify the title, description, and logo in `index.html` — they are managed by the overview system via `data-mgx-overview` markers.
-- HTML placeholders `%VITE_APP_TITLE%`, `%VITE_APP_DESCRIPTION%`, and `%VITE_APP_LOGO_URL%` are supported in HTML text and quoted attribute values. Do not interpolate them inside `<script>` or `<style>`: raw text does not decode HTML entities. JavaScript should read `import.meta.env.VITE_APP_TITLE` (or the corresponding variable) directly.
-- On prerendered SEO pages, non-empty runtime Overview values refresh platform-managed defaults. Missing or blank runtime values keep the existing build defaults; authored page metadata retains priority.
-- Do not design or generate browser favicon assets for ordinary development or branding requests. Only do so when the user explicitly asks for favicon customization or provides an image for that purpose; this does not restrict in-page brand logo design.
-
-# Commands
-
-**Install Dependencies**
-
-```shell
-pnpm i
-```
-
-**Start Preview**
-
-```shell
+# 3. 启动开发服务器（默认监听 http://localhost:3000）
 pnpm run dev
 ```
 
-**To build**
+常用验证命令：
 
-```shell
+```bash
+npx tsc --noEmit
+npx tsc -p tsconfig.app.json --noEmit
+pnpm run lint
 pnpm run build
 ```
+
+## 环境变量说明
+
+参考 [.env.example](./.env.example)：
+
+| 变量名 | 说明 | 默认值 |
+| --- | --- | --- |
+| `LLM_API_KEY` | 服务端大模型 API 密钥（仅服务端读取，严禁使用 `VITE_` 前缀） | 空（触发本地降级） |
+| `LLM_BASE_URL` | OpenAI 兼容接口地址 | `https://api.openai.com/v1` |
+| `LLM_MODEL` | 模型名称 | `gpt-4o-mini` |
+| `LLM_TIMEOUT_MS` | 单步请求硬超时毫秒数（可选，范围 `3000`–`180000`） | `plan` 25000 / `build` & `fix` 75000 |
+| `SITE_URL` | 构建生成 `sitemap.xml` 时使用的站点域名（可选） | `https://atoms-lite-workbench.edgeone.app` |
+
+## 部署到腾讯云 EdgeOne Pages
+
+1. 将代码推送至 GitHub 仓库（`.gitignore` 已自动排除 `.env.local`、`node_modules/`、`dist/` 等敏感或构建目录）。
+2. 在腾讯云 EdgeOne Pages 控制台关联该 GitHub 仓库：
+   - **构建命令**：`pnpm install && pnpm run build`（或 `npm install && npm run build`）
+   - **输出目录**：`dist`
+   - **边缘/云函数**：仓库已内置 [functions/api/agent/step.ts](./functions/api/agent/step.ts)
+3. 在控制台「环境变量」中添加 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`（按需配置 `LLM_TIMEOUT_MS`）后触发部署即可。
