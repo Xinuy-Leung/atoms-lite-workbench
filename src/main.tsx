@@ -6,10 +6,8 @@ import '@fontsource/ibm-plex-sans/600.css';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import './index.css';
-import { loadRuntimeConfig } from './lib/config.ts';
 
-// Load runtime configuration before rendering the app
-async function initializeApp() {
+function initializeApp() {
   // Prerendered blog pages are served as pure static HTML for SEO.
   // Intentionally skip React mounting so the crawler-facing markup stays
   // lightweight and self-contained — no client-side hydration needed.
@@ -19,16 +17,6 @@ async function initializeApp() {
       ?.getAttribute('content') === 'blog'
   ) {
     return;
-  }
-
-  try {
-    await loadRuntimeConfig();
-    console.log('Runtime configuration loaded successfully');
-  } catch (error) {
-    console.warn(
-      'Failed to load runtime configuration, using defaults:',
-      error
-    );
   }
 
   // Render the app

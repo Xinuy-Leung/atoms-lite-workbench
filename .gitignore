@@ -37,3 +37,7 @@ test-results/
 .vercel/
 .edgeone/
 coverage/
+
+# AI scratch & handoff artifacts
+.tmp/
+

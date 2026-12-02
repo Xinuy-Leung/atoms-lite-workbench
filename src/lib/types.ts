@@ -27,6 +27,8 @@ export interface TraceEntry {
   status: 'ok' | 'error';
   detail: string;
   provider: string;
+  tokens?: number;
+  fallback?: boolean;
 }
 
 export type AssertionStatus = 'pass' | 'fail' | 'pending';
@@ -92,4 +94,6 @@ export interface AgentStepResult {
   code?: string;
   provider: string;
   notes: string;
+  tokens?: number;
+  fallback?: boolean;
 }
