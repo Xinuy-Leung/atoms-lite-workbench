@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import fs from 'node:fs';
 import path from 'path';
@@ -11,6 +11,7 @@ import { getSitemapLastmod } from './prerender/blog-sitemap.js';
 import { reactHmrGuard } from './plugins/react-hmr-guard';
 import { webSdkEntityUpdateGuard } from './plugins/web-sdk-entity-update-guard';
 import { overviewHtmlPlaceholders, pageMetadata } from './plugins/overview-metadata';
+import { handleAgentStep, normalizeStepRequest } from './api/_lib/agentStepCore';
 
 process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'shadcnui';
 process.env.VITE_APP_DESCRIPTION ??= process.env.OVERVIEW_DESCRIPTION ?? 'Atoms Generated Project';
@@ -30,12 +31,63 @@ function ensureBuildOutDir() {
   };
 }
 
+function agentStepDevProxy(mode: string): Plugin {
+  return {
+    name: 'atoms-lite-agent-step-dev',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/api/agent/step', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+          return;
+        }
+
+        try {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) {
+            chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+          }
+          const raw = Buffer.concat(chunks).toString('utf8').trim();
+          const body = raw ? JSON.parse(raw) : null;
+          if (!normalizeStepRequest(body)) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Invalid stepType or request body', fallback: true }));
+            return;
+          }
+          const env = loadEnv(mode, process.cwd(), '');
+          const result = await handleAgentStep(body, {
+            ...process.env,
+            ...env,
+            LLM_API_KEY: env.LLM_API_KEY || process.env.LLM_API_KEY,
+            LLM_BASE_URL: env.LLM_BASE_URL || process.env.LLM_BASE_URL,
+            LLM_MODEL: env.LLM_MODEL || process.env.LLM_MODEL,
+            LLM_TIMEOUT_MS: env.LLM_TIMEOUT_MS || process.env.LLM_TIMEOUT_MS,
+          });
+          res.statusCode = 200;
+          res.end(JSON.stringify(result));
+        } catch {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'Invalid JSON request body', fallback: true }));
+        }
+      });
+    },
+  };
+}
+
 // https://vitejs.dev/config/
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
   const blogPrerenderRoutes = command === 'build' ? getBlogRoutes() : [];
 
   return {
     plugins: [
+      agentStepDevProxy(mode),
       overviewHtmlPlaceholders(),
       viteSourceLocator({
         prefix: 'mgx', // Prefix used to identify source locations; do not change.

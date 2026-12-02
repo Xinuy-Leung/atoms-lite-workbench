@@ -3,6 +3,7 @@ import { renderApp } from './appTemplates';
 import type { AgentStepRequest, AgentStepResult, HandoffPacket, Plan, Project } from './types';
 
 export const PROVIDER = 'local-preset';
+const CLIENT_TIMEOUT_MS = 40_000;
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -22,31 +23,107 @@ function guardScripts(code: string): string {
   return /<\/body>/i.test(stripped) ? stripped.replace(/<\/body>/i, `${guarded}</body>`) : stripped + guarded;
 }
 
-/**
- * Executes one SOP step. The workbench runs fully client-side, so every step is served by the
- * deterministic local preset engine (plan presets + single-file HTML generators).
- */
-export async function runAgentStep(req: AgentStepRequest): Promise<AgentStepResult> {
+async function localFallback(req: AgentStepRequest, reason?: string, tokens = 0): Promise<AgentStepResult> {
+  await delay(300);
+
   if (req.stepType === 'plan') {
-    await delay(700);
-    return { stepType: 'plan', plan: buildPresetPlan(req.requirement), provider: PROVIDER, notes: '已生成结构化方案' };
+    return {
+      stepType: 'plan',
+      plan: buildPresetPlan(req.requirement),
+      provider: PROVIDER,
+      notes: reason || '已生成结构化方案',
+      tokens,
+      fallback: true,
+    };
   }
+
   const plan = req.context.plan ?? buildPresetPlan(req.requirement);
   if (req.stepType === 'build') {
-    await delay(900);
-    return { stepType: 'build', code: renderApp(plan), provider: PROVIDER, notes: '已生成单文件应用' };
+    return {
+      stepType: 'build',
+      code: renderApp(plan),
+      provider: PROVIDER,
+      notes: reason || '已生成单文件应用',
+      tokens,
+      fallback: true,
+    };
   }
-  await delay(800);
+
   const attempt = req.context.attempt ?? 1;
   if (attempt <= 1 && req.context.code) {
     return {
       stepType: 'fix',
       code: guardScripts(req.context.code),
       provider: PROVIDER,
-      notes: '定向修复：脚本延后至 DOM 就绪并加入异常降级',
+      notes: reason || '定向修复：脚本延后至 DOM 就绪并加入异常降级',
+      tokens,
+      fallback: true,
     };
   }
-  return { stepType: 'fix', code: renderApp(plan), provider: PROVIDER, notes: '深度修复：按锁定方案重建应用' };
+
+  return {
+    stepType: 'fix',
+    code: renderApp(plan),
+    provider: PROVIDER,
+    notes: reason || '深度修复：按锁定方案重建应用',
+    tokens,
+    fallback: true,
+  };
+}
+
+function isValidProxyResult(stepType: AgentStepRequest['stepType'], data: Partial<AgentStepResult>): boolean {
+  if (stepType === 'plan') {
+    return Boolean(data.plan && typeof data.plan.title === 'string' && Array.isArray(data.plan.features) && data.plan.features.length > 0);
+  }
+  return typeof data.code === 'string' && data.code.trim().length > 0;
+}
+
+/**
+ * Executes one SOP step. Requests the same-origin `/api/agent/step` proxy with a hard timeout
+ * and transparently falls back to deterministic local presets/templates when offline or unconfigured.
+ */
+export async function runAgentStep(req: AgentStepRequest): Promise<AgentStepResult> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
+
+  try {
+    const response = await fetch('/api/agent/step', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      return localFallback(req, `代理返回 HTTP ${response.status}，已切换本地预设引擎`);
+    }
+
+    const data = (await response.json()) as Partial<AgentStepResult>;
+    const tokens = typeof data.tokens === 'number' && Number.isFinite(data.tokens) ? data.tokens : undefined;
+
+    if (data.fallback) {
+      return localFallback(req, data.notes, tokens ?? 0);
+    }
+
+    if (!isValidProxyResult(req.stepType, data)) {
+      return localFallback(req, '代理返回格式不完整，已切换本地预设引擎');
+    }
+
+    return {
+      stepType: req.stepType,
+      plan: data.plan,
+      code: data.code,
+      provider: data.provider || 'llm-proxy',
+      notes: data.notes || '模型执行完成',
+      tokens,
+      fallback: false,
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return localFallback(req, isAbort ? '代理请求超时，已切换本地预设引擎' : '代理不可达，已切换本地预设引擎');
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export function planHandoff(project: Project): HandoffPacket {
