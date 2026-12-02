@@ -79,29 +79,58 @@ export const SCENARIOS: ScenarioPreset[] = [
 
 export function detectScenario(requirement: string): ScenarioId {
   const text = requirement.toLowerCase();
-  if (/看板|任务|kanban|todo|待办/.test(text)) return 'kanban';
-  if (/记账|收支|账单|支出|ledger|预算/.test(text)) return 'ledger';
-  if (/报名|签到|活动|参会|event/.test(text)) return 'event';
+  if (/番茄|倒计时|计时器|pomodoro|打卡|habit|笔记|书签|备忘/.test(text)) {
+    return 'custom';
+  }
+  if (/看板|kanban|三列看板|任务流转|团队.*任务/.test(text)) return 'kanban';
+  if (/记账|收支|账单|记一笔|ledger/.test(text)) return 'ledger';
+  if (/报名.*签到|签到.*报名|签到码|活动报名/.test(text)) return 'event';
   return 'custom';
+}
+
+function extractCustomTitle(requirement: string): string {
+  const cleaned = requirement
+    .trim()
+    .replace(/^(?:请帮我|帮我|请)?(?:做|制作|生成|构建|开发|设计|写)?一个/, '')
+    .replace(/应用$|工具$|页面$|系统$/, '')
+    .trim();
+  const head = cleaned.split(/[：:。.\n!！]/)[0]?.trim() ?? '';
+  return (head || '轻量交互应用').slice(0, 22);
+}
+
+function extractCustomFeatures(requirement: string): string[] {
+  const raw = requirement.replace(/^[^：:]+[：:]/, '');
+  const parts = raw
+    .split(/[，,、;；。\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 4 && s.length <= 36);
+  const unique = Array.from(new Set(parts)).slice(0, 5);
+  if (unique.length >= 2) return unique;
+  return [
+    '核心交互操作与状态切换',
+    '新增与管理记录项',
+    '实时统计关键指标',
+    '本地持久化与重置支持',
+  ];
 }
 
 export function buildPresetPlan(requirement: string): Plan {
   const scenario = detectScenario(requirement);
   const preset = SCENARIOS.find((s) => s.id === scenario);
   if (preset) return structuredClone(preset.plan);
-  const firstLine = requirement.split(/[。\n.!！]/)[0].trim().slice(0, 24) || '轻量记录应用';
+
+  const title = extractCustomTitle(requirement);
+  const features = extractCustomFeatures(requirement);
+  const isTimer = /番茄|倒计时|计时|pomodoro|专注/i.test(requirement);
+
   return {
-    title: firstLine,
-    summary: `围绕"${firstLine}"的轻量记录工具：录入、检索、状态切换与统计。`,
+    title,
+    summary: `围绕「${title}」构建的轻量单文件工具（兜底方案）。`,
     scenario: 'custom',
-    features: [
-      '新增记录：标题与备注',
-      '记录列表与关键字搜索',
-      '标记完成 / 取消完成',
-      '删除记录',
-      '总数与完成数统计',
-    ],
-    dataModel: ['Item { id, title, note, done, createdAt }'],
+    features,
+    dataModel: isTimer
+      ? ['Session { mode, secondsLeft, running, completedPomodoros, focusMinutes }', 'TodoItem { id, title, done, createdAt }']
+      : ['Item { id, title, note, done, createdAt }'],
     constraints: [...GLOBAL_CONSTRAINTS],
   };
 }

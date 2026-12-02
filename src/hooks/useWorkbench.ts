@@ -139,6 +139,23 @@ function makeTrace(
   };
 }
 
+function withStageFallback(
+  current: Project['stageFallbacks'],
+  step: StepType,
+  fallback?: boolean,
+  notes?: string,
+  clearSteps: StepType[] = [],
+): Project['stageFallbacks'] {
+  const next: Partial<Record<StepType, string>> = { ...(current ?? {}) };
+  for (const s of clearSteps) delete next[s];
+  if (fallback) {
+    next[step] = notes || '已启用兜底方案';
+  } else {
+    delete next[step];
+  }
+  return next;
+}
+
 function extractPersistedRenderMs(project: Project): number | null {
   for (let i = project.traces.length - 1; i >= 0; i -= 1) {
     const t = project.traces[i];
@@ -427,7 +444,17 @@ export function useWorkbench() {
             { tokens: res.tokens, fallback: res.fallback },
           ),
         );
-        pushSnapshot(targetProjectId, res.code ?? snap.code, 'fix', `自愈修复 #${attempt}`, { fixCount: attempt }, true);
+        pushSnapshot(
+          targetProjectId,
+          res.code ?? snap.code,
+          'fix',
+          `自愈修复 #${attempt}`,
+          {
+            fixCount: attempt,
+            stageFallbacks: withStageFallback(latest.stageFallbacks, 'fix', res.fallback, res.notes),
+          },
+          true,
+        );
       } catch (e) {
         if (cancelTokenRef.current === token) {
           recordTrace(targetProjectId, makeTrace('fix', `QA 自愈修复 #${attempt}`, startedAt, 'error', String(e), 'local-preset'));
@@ -489,6 +516,7 @@ export function useWorkbench() {
         patch(targetProjectId, (cur) => ({
           plan: generatedPlan,
           planConfirmed: true,
+          stageFallbacks: withStageFallback(cur.stageFallbacks, 'plan', resPlan.fallback, resPlan.notes, ['build', 'fix']),
           traces: [
             ...cur.traces,
             makeTrace('plan', 'PM & Architect · 结构化方案', planStart, 'ok', resPlan.notes, resPlan.provider, {
@@ -530,7 +558,10 @@ export function useWorkbench() {
           resBuild.code ?? '',
           'build',
           latest.snapshots.length ? '重新构建' : '初始构建',
-          { fixCount: 0 },
+          {
+            fixCount: 0,
+            stageFallbacks: withStageFallback(latest.stageFallbacks, 'build', resBuild.fallback, resBuild.notes, ['fix']),
+          },
           true,
         );
       } catch (e) {
@@ -584,6 +615,7 @@ export function useWorkbench() {
         requirement: preset.requirement,
         scenario: preset.id,
         planConfirmed: false,
+        stageFallbacks: {},
         name: p.name.startsWith('未命名项目') || SCENARIOS.some((s) => s.name === p.name) ? preset.name : p.name,
       }));
       if (autoRun) {
@@ -606,7 +638,11 @@ export function useWorkbench() {
       try {
         const res = await runAgentStep({ stepType: 'plan', requirement: p.requirement, context: { handoff: planHandoff(p) } });
         if (cancelTokenRef.current !== token || wsRef.current.activeId !== p.id) return;
-        patch(p.id, () => ({ plan: res.plan ?? null, planConfirmed: false }));
+        patch(p.id, (cur) => ({
+          plan: res.plan ?? null,
+          planConfirmed: false,
+          stageFallbacks: withStageFallback(cur.stageFallbacks, 'plan', res.fallback, res.notes),
+        }));
         recordTrace(
           p.id,
           makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'ok', res.notes, res.provider, {
@@ -675,7 +711,17 @@ export function useWorkbench() {
             fallback: res.fallback,
           }),
         );
-        pushSnapshot(p.id, res.code ?? '', 'build', latest.snapshots.length ? '重新构建' : '初始构建', { fixCount: 0 }, true);
+        pushSnapshot(
+          p.id,
+          res.code ?? '',
+          'build',
+          latest.snapshots.length ? '重新构建' : '初始构建',
+          {
+            fixCount: 0,
+            stageFallbacks: withStageFallback(latest.stageFallbacks, 'build', res.fallback, res.notes, ['fix']),
+          },
+          true,
+        );
       } catch (e) {
         if (cancelTokenRef.current === token) {
           recordTrace(p.id, makeTrace('build', 'Full-Stack Engineer · 单文件应用', startedAt, 'error', String(e), 'local-preset'));

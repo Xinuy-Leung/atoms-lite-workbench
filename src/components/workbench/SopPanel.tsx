@@ -9,16 +9,39 @@ import { HandoffConnector, StageCard, type StageStatus } from './StageCard';
 export function SopPanel({ wb }: { wb: Workbench }) {
   const { workspace, project, activeSnapshot, busy, autoRun, actions } = wb;
 
-  const pmStatus: StageStatus = busy === 'plan' ? 'running' : project.planConfirmed ? 'done' : 'ready';
+  const planFallback = project.stageFallbacks?.plan;
+  const buildFallback = project.stageFallbacks?.build;
+  const fixFallback = project.stageFallbacks?.fix;
+
+  const pmStatus: StageStatus =
+    busy === 'plan'
+      ? 'running'
+      : project.planConfirmed
+        ? planFallback
+          ? 'fallback'
+          : 'done'
+        : project.plan && planFallback
+          ? 'fallback'
+          : 'ready';
   const engStatus: StageStatus =
-    busy === 'build' ? 'running' : !project.planConfirmed ? 'waiting' : project.snapshots.length ? 'done' : 'ready';
+    busy === 'build'
+      ? 'running'
+      : !project.planConfirmed
+        ? 'waiting'
+        : project.snapshots.length
+          ? buildFallback
+            ? 'fallback'
+            : 'done'
+          : 'ready';
   const qaStatus: StageStatus =
     busy === 'fix' || project.qaStatus === 'running'
       ? 'running'
       : !activeSnapshot
         ? 'waiting'
         : project.qaStatus === 'pass'
-          ? 'done'
+          ? project.fixCount > 0 && fixFallback
+            ? 'fallback'
+            : 'done'
           : project.qaStatus === 'fail'
             ? 'failed'
             : 'ready';
@@ -126,6 +149,7 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           role="PM & Architect"
           subtitle="生成结构化方案 · 可微调后确认锁定"
           status={pmStatus}
+          fallbackReason={pmStatus === 'fallback' ? planFallback : undefined}
           handoff={planHandoff(project)}
         >
           {project.plan ? (
@@ -160,6 +184,7 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           role="Full-Stack Engineer"
           subtitle="生成可独立运行的单文件 HTML+CSS+JS 应用"
           status={engStatus}
+          fallbackReason={engStatus === 'fallback' ? buildFallback : undefined}
           handoff={buildHandoff(project.planConfirmed ? project.plan : null)}
         >
           {activeSnapshot ? (
@@ -183,6 +208,7 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           role="QA & Self-Eval"
           subtitle="确定性质量门禁 · 运行时监听 · 自愈修复"
           status={qaStatus}
+          fallbackReason={qaStatus === 'fallback' ? fixFallback : undefined}
           handoff={qaHandoff(project)}
         >
           <ul className="space-y-1.5">

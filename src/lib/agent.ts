@@ -3,7 +3,7 @@ import { renderApp } from './appTemplates';
 import type { AgentStepRequest, AgentStepResult, HandoffPacket, Plan, Project } from './types';
 
 export const PROVIDER = 'local-preset';
-const CLIENT_TIMEOUT_MS = 40_000;
+const CLIENT_TIMEOUT_MS = 80_000;
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

@@ -1,14 +1,15 @@
 import { useState, type ReactNode } from 'react';
-import { ChevronDown, Loader2 } from 'lucide-react';
-import type { HandoffPacket } from '@/lib/types';
+import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react';
+import type { HandoffPacket, StageStatus } from '@/lib/types';
 
-export type StageStatus = 'waiting' | 'ready' | 'running' | 'done' | 'failed';
+export type { StageStatus };
 
 const STATUS_META: Record<StageStatus, { label: string; cls: string }> = {
   waiting: { label: '等待上游', cls: 'bg-[#F4F2EE] text-[#6B6860] border-[#DAD6CE]' },
   ready: { label: '待处理', cls: 'bg-[#E8501F]/10 text-[#E8501F] border-[#E8501F]/40' },
   running: { label: '运行中', cls: 'bg-[#16181D] text-[#F4F2EE] border-[#16181D]' },
   done: { label: '已完成', cls: 'bg-[#1F8A5B]/10 text-[#1F8A5B] border-[#1F8A5B]/40' },
+  fallback: { label: '已降级', cls: 'bg-[#B7791F]/10 text-[#B7791F] border-[#B7791F]/40' },
   failed: { label: '未通过', cls: 'bg-[#C8342B]/10 text-[#C8342B] border-[#C8342B]/40' },
 };
 
@@ -17,11 +18,12 @@ interface StageCardProps {
   role: string;
   subtitle: string;
   status: StageStatus;
+  fallbackReason?: string;
   handoff: HandoffPacket;
   children: ReactNode;
 }
 
-export function StageCard({ index, role, subtitle, status, handoff, children }: StageCardProps) {
+export function StageCard({ index, role, subtitle, status, fallbackReason, handoff, children }: StageCardProps) {
   const [open, setOpen] = useState(false);
   const meta = STATUS_META[status];
   return (
@@ -38,10 +40,19 @@ export function StageCard({ index, role, subtitle, status, handoff, children }: 
           className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] ${meta.cls}`}
         >
           {status === 'running' && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
+          {status === 'fallback' && <AlertTriangle className="h-3 w-3" aria-hidden />}
           {meta.label}
         </span>
       </header>
-      <div className="px-4 pb-3 pt-3">{children}</div>
+      <div className="px-4 pb-3 pt-3">
+        {status === 'fallback' && fallbackReason && (
+          <p className="mb-2.5 flex items-start gap-1.5 rounded border border-[#B7791F]/30 bg-[#B7791F]/[0.08] px-2.5 py-1.5 text-[11px] leading-snug text-[#B7791F]">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>{fallbackReason}</span>
+          </p>
+        )}
+        {children}
+      </div>
       <div className="border-t border-[#DAD6CE]">
         <button
           type="button"

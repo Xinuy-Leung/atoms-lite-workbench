@@ -143,7 +143,46 @@ render();`;
   return shell(plan, '#c2410c', css, body, js);
 }
 
+function pomodoroApp(plan: Plan): string {
+  const css = `.timer-card{text-align:center;margin-bottom:14px}
+.modes{display:inline-grid;grid-template-columns:1fr 1fr;border:1px solid #cfd4dc;border-radius:6px;overflow:hidden;margin-bottom:12px}
+.modes button{border:0;background:#fff;padding:6px 14px;cursor:pointer;font-size:13px}.modes button.on{background:var(--accent);color:#fff;font-weight:600}
+.clock{font-family:ui-monospace,Menlo,monospace;font-size:46px;font-weight:700;letter-spacing:.04em;font-variant-numeric:tabular-nums;margin:6px 0 14px}
+.ctrls{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+.item{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #eef0f3}.item:last-child{border:0}
+.item input[type=checkbox]{width:18px;height:18px;min-height:0;accent-color:var(--accent)}.item .body{flex:1;min-width:0}.item.done strong{text-decoration:line-through;color:#8a92a3}`;
+  const body = `<div class="stats"><div class="stat"><b id="s-pomo">0</b><span>已完成番茄钟</span></div><div class="stat"><b id="s-mins">0</b><span>总专注分钟</span></div><div class="stat"><b id="s-todo">0</b><span>今日待办</span></div></div>
+<div class="card timer-card"><div class="modes" role="group" aria-label="计时模式"><button type="button" data-mode="work" class="on">工作 25 分钟</button><button type="button" data-mode="break">短休 5 分钟</button></div>
+<div class="clock" id="clock">25:00</div>
+<div class="ctrls"><button class="btn" id="b-toggle" type="button">开始</button><button class="btn ghost" id="b-reset" type="button">重置</button><button class="btn ghost" id="b-finish" type="button">计入完成 +1</button></div></div>
+<form id="form" class="card row" style="margin-bottom:14px"><input id="f-title" placeholder="添加今日专注待办" required maxlength="60"><button class="btn" type="submit" style="flex:0 0 96px">添加待办</button></form>
+<div class="card"><strong style="display:block;margin-bottom:6px">今日专注清单</strong><div id="list"></div></div>`;
+  const js = `var KEY="atoms-lite-pomodoro";var DUR={work:25*60,break:5*60};
+var state=JSON.parse(store.get(KEY)||"null")||{pomodoros:0,focusMins:0,todos:[{id:uid(),title:"完成核心功能原型",done:false},{id:uid(),title:"整理今日测试清单",done:false}]};
+var mode="work",left=DUR.work,timer=null;
+function save(){store.set(KEY,JSON.stringify(state))}
+function fmt(s){var m=Math.floor(s/60),r=s%60;return String(m).padStart(2,"0")+":"+String(r).padStart(2,"0")}
+function renderTimer(){$("clock").textContent=fmt(left);$("b-toggle").textContent=timer?"暂停":"开始";document.querySelectorAll(".modes button").forEach(function(b){b.classList.toggle("on",b.dataset.mode===mode)})}
+function renderStats(){$("s-pomo").textContent=state.pomodoros;$("s-mins").textContent=state.focusMins;$("s-todo").textContent=state.todos.filter(function(t){return!t.done}).length}
+function renderList(){$("list").innerHTML=state.todos.length?state.todos.map(function(t){return'<div class="item'+(t.done?" done":"")+'"><input type="checkbox" data-toggle="'+t.id+'"'+(t.done?" checked":"")+' aria-label="标记完成"><div class="body"><strong>'+esc(t.title)+'</strong></div><button class="btn ghost sm" data-del="'+t.id+'">删除</button></div>'}).join(""):'<div class="empty">暂无待办，添加一个专注任务吧</div>'}
+function stopTimer(){if(timer){clearInterval(timer);timer=null}}
+function switchMode(m){stopTimer();mode=m;left=DUR[m];renderTimer()}
+function completeSession(){stopTimer();if(mode==="work"){state.pomodoros+=1;state.focusMins+=25;save();renderStats()}switchMode(mode==="work"?"break":"work")}
+document.querySelector(".modes").addEventListener("click",function(e){var b=e.target.closest("button");if(b)switchMode(b.dataset.mode)});
+$("b-toggle").addEventListener("click",function(){if(timer){stopTimer();renderTimer();return}timer=setInterval(function(){if(left>1){left-=1;renderTimer()}else{completeSession()}},1000);renderTimer()});
+$("b-reset").addEventListener("click",function(){stopTimer();left=DUR[mode];renderTimer()});
+$("b-finish").addEventListener("click",function(){if(mode!=="work")mode="work";completeSession()});
+$("form").addEventListener("submit",function(e){e.preventDefault();var v=$("f-title").value.trim();if(!v)return;state.todos.unshift({id:uid(),title:v,done:false});save();e.target.reset();renderStats();renderList()});
+$("list").addEventListener("click",function(e){var t=e.target;if(t.dataset.toggle){var it=state.todos.find(function(x){return x.id===t.dataset.toggle});if(it)it.done=t.checked}else if(t.dataset.del){state.todos=state.todos.filter(function(x){return x.id!==t.dataset.del})}else return;save();renderStats();renderList()});
+renderTimer();renderStats();renderList();`;
+  return shell(plan, '#d9480f', css, body, js);
+}
+
 function custom(plan: Plan): string {
+  const hint = `${plan.title} ${plan.summary} ${plan.features.join(' ')}`;
+  if (/番茄|倒计时|计时|pomodoro|专注/i.test(hint)) {
+    return pomodoroApp(plan);
+  }
   const css = `.item{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid #eef0f3}.item:last-child{border:0}
 .item input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-color:var(--accent)}.item .body{flex:1;min-width:0}.item.done strong{text-decoration:line-through;color:#8a92a3}`;
   const body = `<div class="stats"><div class="stat"><b id="s-all">0</b><span>全部记录</span></div><div class="stat"><b id="s-done">0</b><span>已完成</span></div></div>

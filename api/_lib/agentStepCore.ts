@@ -11,7 +11,7 @@ export type ServerEnv = Record<string, string | undefined>;
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_MODEL = 'gpt-4o-mini';
 const DEFAULT_PLAN_TIMEOUT_MS = 25_000;
-const DEFAULT_CODE_TIMEOUT_MS = 35_000;
+const DEFAULT_CODE_TIMEOUT_MS = 75_000;
 const VALID_SCENARIOS = new Set<ScenarioId>(['kanban', 'ledger', 'event', 'custom']);
 const VALID_STEPS = new Set<StepType>(['plan', 'build', 'fix']);
 
@@ -44,10 +44,20 @@ function resolveEndpoint(rawBaseUrl?: string): string {
 
 function resolveTimeoutMs(stepType: StepType, rawTimeout?: string): number {
   const parsed = rawTimeout ? Number(rawTimeout) : NaN;
-  if (Number.isFinite(parsed) && parsed >= 3000 && parsed <= 120_000) {
+  if (Number.isFinite(parsed) && parsed >= 3000 && parsed <= 180_000) {
     return Math.round(parsed);
   }
   return stepType === 'plan' ? DEFAULT_PLAN_TIMEOUT_MS : DEFAULT_CODE_TIMEOUT_MS;
+}
+
+function logDiagnostic(info: {
+  stepType: StepType;
+  model: string;
+  durationMs: number;
+  status: number | null;
+  errorType: string;
+}): void {
+  console.warn('[agentStepCore] fallback:', info);
 }
 
 function stripThinking(raw: string): string {
@@ -175,24 +185,23 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
 
   const plan = req.context?.plan ?? buildPresetPlan(req.requirement);
   const scaffoldRules = [
-    '必须遵循以下 First-Pass 工程脚手架约束：',
-    '1. 只输出完整的单文件 HTML5 文档（以 <!DOCTYPE html> 开头，以 </html> 结尾），不要输出任何额外解释文字。',
-    '2. 使用语义化 HTML 结构（<header>、<main>、<section> 等），包含 <meta name="viewport" content="width=device-width, initial-scale=1.0">，在 390px 移动端宽度下布局正常、不横向溢出。',
-    '3. 所有样式内联在一个 <style> 标签内，使用 :root CSS Variables 统一管理颜色、边框与间距，禁止引用任何外部 CDN、外链 CSS/JS/字体/图片、@import 或 <iframe>。',
-    '4. 所有交互脚本内联在 <body> 底部单一 <script> 标签内，采用集中状态对象 + 容器级事件委托（禁止内联 onclick 字符串拼接），对所有用户输入执行 HTML 转义防止 XSS。',
-    '5. 完善处理空状态展示、表单校验与数值/除零边界。',
-    '6. 数据持久化读写 localStorage 必须包裹 try/catch，在沙箱受限或配额异常时自动降级为内存存储。',
+    '输出约束（务必紧凑精炼、加快生成速度）：',
+    '1. 仅输出完整单文件 HTML5（<!DOCTYPE html> 至 </html>），禁止额外说明或代码注释。',
+    '2. 语义结构 + viewport meta（390px 移动端可用）；全部 CSS 放单一 <style>（使用 :root 变量），全部 JS 放 <body> 底部单一 <script>。',
+    '3. 严禁任何外部 CDN、外链脚本/样式/字体/图片、@import 或 <iframe>。',
+    '4. 使用集中状态 + 容器事件委托，对动态文本做 HTML 转义；处理空状态、表单校验与边界值。',
+    '5. localStorage 读写必须 try/catch 包裹并在受限时降级内存对象。',
   ].join('\n');
 
   if (req.stepType === 'build') {
     return [
       {
         role: 'system',
-        content: `你是资深全栈工程师（Full-Stack Engineer）。请严格依据已确认方案构建可直接在受控 iframe srcDoc 中运行的中文交互式单文件网页应用。\n${scaffoldRules}`,
+        content: `全栈前端工程师：按锁定方案输出紧凑、零注释、可直接运行的中文单文件网页应用。\n${scaffoldRules}`,
       },
       {
         role: 'user',
-        content: `原始需求：${req.requirement}\n已锁定方案 JSON：\n${JSON.stringify(plan, null, 2)}${handoffBlock}`,
+        content: `需求：${req.requirement}\n方案：\n${JSON.stringify(plan)}${handoffBlock}`,
       },
     ];
   }
@@ -204,17 +213,17 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
   return [
     {
       role: 'system',
-      content: `你是资深 QA 与前端修复工程师。请根据报错信息与锁定方案修复给定的单文件 HTML 应用，并输出完整修复后的单文件 HTML 文档。\n${scaffoldRules}\n7. 确保所有 DOM 查询有空值保护，初始化逻辑在 DOM 就绪后安全执行，修复全部运行时与结构问题。`,
+      content: `QA 修复工程师：根据报错与锁定方案修复并输出紧凑、零注释的完整单文件 HTML。\n${scaffoldRules}\n6. DOM 查询加空值保护并确保初始化安全。`,
     },
     {
       role: 'user',
       content: [
-        `第 ${req.context?.attempt ?? 1} 次自愈修复`,
-        `原始需求：${req.requirement}`,
-        `锁定方案：\n${JSON.stringify(plan, null, 2)}`,
-        `运行时/质检报错：\n${errors || '未知运行时异常'}`,
+        `第 ${req.context?.attempt ?? 1} 次修复`,
+        `需求：${req.requirement}`,
+        `方案：${JSON.stringify(plan)}`,
+        `报错：\n${errors || '未知运行时异常'}`,
         handoffBlock,
-        `当前源码：\n${req.context?.code || '（空源码，请按锁定方案重建）'}`,
+        `当前源码：\n${req.context?.code || '（空源码，请按方案重建）'}`,
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -319,12 +328,19 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
 
   const env = getEnv(customEnv);
   const apiKey = env.LLM_API_KEY?.trim();
+  const model = env.LLM_MODEL?.trim() || DEFAULT_MODEL;
   if (!apiKey) {
-    return buildFallbackResponse(req, '服务端未配置 LLM_API_KEY', startedAt);
+    logDiagnostic({
+      stepType: req.stepType,
+      model,
+      durationMs: Math.max(1, Date.now() - startedAt),
+      status: null,
+      errorType: 'missing_api_key',
+    });
+    return buildFallbackResponse(req, '未配置 LLM_API_KEY', startedAt);
   }
 
   const endpoint = resolveEndpoint(env.LLM_BASE_URL);
-  const model = env.LLM_MODEL?.trim() || DEFAULT_MODEL;
   const timeoutMs = resolveTimeoutMs(req.stepType, env.LLM_TIMEOUT_MS);
 
   const controller = new AbortController();
@@ -346,7 +362,14 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
     });
 
     if (!response.ok) {
-      return buildFallbackResponse(req, `上游模型返回 HTTP ${response.status}`, startedAt);
+      logDiagnostic({
+        stepType: req.stepType,
+        model,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        status: response.status,
+        errorType: 'http_error',
+      });
+      return buildFallbackResponse(req, `模型返回 HTTP ${response.status}`, startedAt);
     }
 
     const data = (await response.json()) as Record<string, unknown>;
@@ -356,7 +379,14 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
     const content = typeof message?.content === 'string' ? message.content : '';
 
     if (!content.trim()) {
-      return buildFallbackResponse(req, '上游模型返回内容为空', startedAt);
+      logDiagnostic({
+        stepType: req.stepType,
+        model,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        status: response.status,
+        errorType: 'empty_content',
+      });
+      return buildFallbackResponse(req, '模型返回为空', startedAt);
     }
 
     const tokens = extractTokens(data);
@@ -366,7 +396,14 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
     if (req.stepType === 'plan') {
       const plan = extractPlan(content, req.requirement);
       if (!plan) {
-        return buildFallbackResponse(req, '模型返回方案 JSON 格式不可用', startedAt);
+        logDiagnostic({
+          stepType: req.stepType,
+          model,
+          durationMs,
+          status: response.status,
+          errorType: 'invalid_plan_json',
+        });
+        return buildFallbackResponse(req, '方案 JSON 解析失败', startedAt);
       }
       return {
         stepType: 'plan',
@@ -381,7 +418,14 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
 
     const code = extractHtml(content);
     if (!code) {
-      return buildFallbackResponse(req, '模型返回 HTML 骨架不完整或含外部资源', startedAt);
+      logDiagnostic({
+        stepType: req.stepType,
+        model,
+        durationMs,
+        status: response.status,
+        errorType: 'invalid_html_output',
+      });
+      return buildFallbackResponse(req, 'HTML 结构校验失败', startedAt);
     }
 
     return {
@@ -395,7 +439,15 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
     };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
-    return buildFallbackResponse(req, isAbort ? `模型请求超时（>${timeoutMs}ms）` : '模型代理请求异常', startedAt);
+    const errorType = isAbort ? 'timeout' : err instanceof Error ? err.name : 'unknown_error';
+    logDiagnostic({
+      stepType: req.stepType,
+      model,
+      durationMs: Math.max(1, Date.now() - startedAt),
+      status: null,
+      errorType,
+    });
+    return buildFallbackResponse(req, isAbort ? `模型超时（>${timeoutMs}ms）` : '模型请求异常', startedAt);
   } finally {
     clearTimeout(timer);
   }

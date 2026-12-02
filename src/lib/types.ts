@@ -1,5 +1,6 @@
 export type ScenarioId = 'kanban' | 'ledger' | 'event' | 'custom';
 export type StepType = 'plan' | 'build' | 'fix';
+export type StageStatus = 'waiting' | 'ready' | 'running' | 'done' | 'fallback' | 'failed';
 
 export interface Plan {
   title: string;
@@ -60,6 +61,7 @@ export interface Project {
   runtimeErrors: RuntimeError[];
   assertions: Assertion[];
   qaStatus: QaStatus;
+  stageFallbacks?: Partial<Record<StepType, string>>;
   traces: TraceEntry[];
   createdAt: number;
   updatedAt: number;
