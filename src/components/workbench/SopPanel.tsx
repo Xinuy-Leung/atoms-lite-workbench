@@ -1,5 +1,5 @@
-import { CheckCircle2, Circle, FlaskConical, Hammer, Lock, Plus, Sparkles, Unlock, Wrench, XCircle } from 'lucide-react';
-import { MAX_FIXES, type Workbench } from '@/hooks/useWorkbench';
+import { CheckCircle2, Circle, FlaskConical, Hammer, Loader2, Lock, Play, Plus, Sparkles, Unlock, Wrench, XCircle } from 'lucide-react';
+import { MAX_FIXES, MAX_SNAPSHOTS, type Workbench } from '@/hooks/useWorkbench';
 import { buildHandoff, planHandoff, qaHandoff } from '@/lib/agent';
 import { SCENARIOS } from '@/lib/presets';
 import { Btn } from './Btn';
@@ -7,7 +7,7 @@ import { PlanEditor } from './PlanEditor';
 import { HandoffConnector, StageCard, type StageStatus } from './StageCard';
 
 export function SopPanel({ wb }: { wb: Workbench }) {
-  const { workspace, project, activeSnapshot, busy, actions } = wb;
+  const { workspace, project, activeSnapshot, busy, autoRun, actions } = wb;
 
   const pmStatus: StageStatus = busy === 'plan' ? 'running' : project.planConfirmed ? 'done' : 'ready';
   const engStatus: StageStatus =
@@ -34,12 +34,15 @@ export function SopPanel({ wb }: { wb: Workbench }) {
             onChange={(e) => actions.switchProject(e.target.value)}
             className="h-8 min-w-0 flex-1 rounded border border-[#DAD6CE] bg-white px-2 text-[13px] focus:border-[#16181D] focus:outline-none"
           >
-            {workspace.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-                {p.snapshots.length ? ` · v${p.snapshots.length}` : ''}
-              </option>
-            ))}
+            {workspace.projects.map((p) => {
+              const latestVersion = p.snapshots[p.snapshots.length - 1]?.version;
+              return (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {latestVersion ? ` · v${latestVersion}` : ''}
+                </option>
+              );
+            })}
           </select>
           <Btn variant="outline" onClick={actions.createProject} aria-label="新建项目">
             <Plus className="h-3.5 w-3.5" aria-hidden /> 新建
@@ -79,6 +82,42 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           placeholder="描述你想生成的应用，例如：一个团队周会议题收集工具……"
           className="w-full resize-none rounded border border-[#DAD6CE] bg-white px-2.5 py-2 text-[13px] leading-relaxed placeholder:text-[#6B6860]/70 focus:border-[#16181D] focus:outline-none disabled:bg-[#F4F2EE] disabled:text-[#6B6860]"
         />
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoRun}
+            aria-label="自动推进 01→02→03"
+            onClick={() => actions.setAutoRun(!autoRun)}
+            className="inline-flex h-8 items-center gap-2 rounded border border-[#DAD6CE] bg-white px-2.5 text-xs text-[#16181D] transition-colors duration-150 hover:border-[#16181D]"
+          >
+            <span
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors duration-150 ${
+                autoRun ? 'bg-[#16181D]' : 'bg-[#DAD6CE]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 rounded-full bg-[#F4F2EE] transition-transform duration-150 ${
+                  autoRun ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <span className="font-mono text-[11px]">自动推进 01→02→03</span>
+          </button>
+          <Btn
+            onClick={() => (autoRun ? actions.runPipeline() : actions.generatePlan())}
+            disabled={busy !== null || !project.requirement.trim() || (!autoRun && project.planConfirmed)}
+          >
+            {busy === 'plan' || busy === 'build' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+            ) : autoRun ? (
+              <Play className="h-3.5 w-3.5" aria-hidden />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" aria-hidden />
+            )}
+            {autoRun ? '一键生成并质检' : '生成方案'}
+          </Btn>
+        </div>
       </div>
 
       <div className="px-4 py-4">
@@ -124,8 +163,8 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           handoff={buildHandoff(project.planConfirmed ? project.plan : null)}
         >
           {activeSnapshot ? (
-            <p className="font-mono text-[11px] text-[#6B6860]">
-              当前 {activeSnapshot.label} · {activeSnapshot.code.split('\n').length} 行 · 共 {project.snapshots.length} 个快照
+            <p className="font-mono text-[11px] tabular-nums text-[#6B6860]">
+              当前 {activeSnapshot.label} · {activeSnapshot.code.split('\n').length} 行 · 保留 {project.snapshots.length}/{MAX_SNAPSHOTS} 个快照
             </p>
           ) : (
             <p className="text-xs text-[#6B6860]">

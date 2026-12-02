@@ -112,29 +112,33 @@ export function SandboxPanel({ wb }: { wb: Workbench }) {
       )}
 
       <div className="min-h-0 flex-1">
-        {tab === 'preview' && (
-          <div className="flex h-full items-start justify-center overflow-auto bg-[#E9E6E0] p-4">
-            {sandboxDoc && run ? (
-              <div
-                className={
-                  viewport === 'mobile'
-                    ? 'h-[760px] w-[390px] shrink-0 overflow-hidden rounded-[28px] border-[10px] border-[#16181D] bg-white'
-                    : 'h-full min-h-[560px] w-full overflow-hidden rounded-md border border-[#DAD6CE] bg-white'
-                }
-              >
-                <iframe
-                  key={run.runId}
-                  title="应用预览沙箱"
-                  srcDoc={sandboxDoc}
-                  sandbox="allow-scripts allow-forms allow-modals"
-                  className="h-full w-full border-0"
-                />
-              </div>
-            ) : (
-              <EmptyGuide />
-            )}
-          </div>
-        )}
+        <div
+          className={
+            tab === 'preview'
+              ? 'flex h-full items-start justify-center overflow-auto bg-[#E9E6E0] p-4'
+              : 'hidden'
+          }
+        >
+          {sandboxDoc && run ? (
+            <div
+              className={
+                viewport === 'mobile'
+                  ? 'h-[760px] w-[390px] shrink-0 overflow-hidden rounded-[28px] border-[10px] border-[#16181D] bg-white'
+                  : 'h-full min-h-[560px] w-full overflow-hidden rounded-md border border-[#DAD6CE] bg-white'
+              }
+            >
+              <iframe
+                key={run.runId}
+                title="应用预览沙箱"
+                srcDoc={sandboxDoc}
+                sandbox="allow-scripts allow-forms allow-modals"
+                className="h-full w-full border-0"
+              />
+            </div>
+          ) : (
+            <EmptyGuide />
+          )}
+        </div>
         {tab === 'source' && <SourceView code={activeSnapshot?.code ?? null} />}
         {tab === 'trace' && <TraceView wb={wb} />}
       </div>
@@ -187,10 +191,12 @@ function SourceView({ code }: { code: string | null }) {
 const STEP_LABEL: Record<string, string> = { plan: 'PLAN', build: 'BUILD', fix: 'FIX', qa: 'QA' };
 
 function TraceView({ wb }: { wb: Workbench }) {
-  const { project } = wb;
+  const { project, renderMs } = wb;
   const traces = project.traces;
   const max = Math.max(1, ...traces.map((t) => t.durationMs));
   const total = traces.reduce((s, t) => s + t.durationMs, 0);
+  const hasTokens = traces.some((t) => typeof t.tokens === 'number');
+  const totalTokens = traces.reduce((s, t) => s + (t.tokens ?? 0), 0);
   const gateLabel =
     project.qaStatus === 'pass' ? '门禁通过' : project.qaStatus === 'fail' ? '门禁未通过' : project.qaStatus === 'running' ? '检测中' : '未运行';
   const gateCls =
@@ -201,7 +207,12 @@ function TraceView({ wb }: { wb: Workbench }) {
       <section className="rounded-md border border-[#DAD6CE] bg-white">
         <header className="flex items-center justify-between border-b border-[#DAD6CE] px-4 py-3">
           <h3 className="text-[15px] font-semibold">质量门禁 · 确定性断言</h3>
-          <span className={`rounded-[3px] px-2 py-0.5 font-mono text-[11px] ${gateCls}`}>{gateLabel}</span>
+          <div className="flex items-center gap-2">
+            {renderMs !== null && (
+              <span className="font-mono text-xs tabular-nums text-[#6B6860]">首屏 {renderMs} ms</span>
+            )}
+            <span className={`rounded-[3px] px-2 py-0.5 font-mono text-[11px] ${gateCls}`}>{gateLabel}</span>
+          </div>
         </header>
         <ul>
           {project.assertions.map((a) => (
@@ -235,7 +246,7 @@ function TraceView({ wb }: { wb: Workbench }) {
         <header className="flex items-center justify-between border-b border-[#DAD6CE] px-4 py-3">
           <h3 className="text-[15px] font-semibold">Run Trace · 各步耗时</h3>
           <span className="font-mono text-xs tabular-nums text-[#6B6860]">
-            {traces.length} 步 · 合计 {(total / 1000).toFixed(2)}s
+            {traces.length} 步 · 合计 {(total / 1000).toFixed(2)}s{hasTokens ? ` · ${totalTokens} tok` : ''}
           </span>
         </header>
         {traces.length === 0 ? (
@@ -243,7 +254,7 @@ function TraceView({ wb }: { wb: Workbench }) {
         ) : (
           <ol>
             {[...traces].reverse().map((t) => (
-              <li key={t.id} className="grid grid-cols-[56px_1fr_72px] items-center gap-3 border-b border-[#DAD6CE] px-4 py-2.5 last:border-0">
+              <li key={t.id} className="grid grid-cols-[56px_1fr_84px] items-center gap-3 border-b border-[#DAD6CE] px-4 py-2.5 last:border-0">
                 <span className={`font-mono text-[10px] tracking-[0.12em] ${t.status === 'ok' ? 'text-[#16181D]' : 'text-[#C8342B]'}`}>
                   {STEP_LABEL[t.step]}
                 </span>
@@ -253,7 +264,8 @@ function TraceView({ wb }: { wb: Workbench }) {
                     {t.status === 'error' && <span className="ml-2 text-xs text-[#C8342B]">失败</span>}
                   </p>
                   <p className="truncate text-[11px] text-[#6B6860]">
-                    {new Date(t.startedAt).toLocaleTimeString()} · {t.provider} · {t.detail}
+                    {new Date(t.startedAt).toLocaleTimeString()} · {t.provider}
+                    {t.fallback ? '（降级）' : ''} · {t.detail}
                   </p>
                   <div className="mt-1 h-1 rounded-full bg-[#F4F2EE]">
                     <div
@@ -262,7 +274,12 @@ function TraceView({ wb }: { wb: Workbench }) {
                     />
                   </div>
                 </div>
-                <span className="text-right font-mono text-xs tabular-nums">{t.durationMs} ms</span>
+                <div className="text-right font-mono tabular-nums">
+                  <div className="text-xs text-[#16181D]">{t.durationMs} ms</div>
+                  {typeof t.tokens === 'number' && (
+                    <div className="text-[10px] text-[#6B6860]">{t.tokens} tok</div>
+                  )}
+                </div>
               </li>
             ))}
           </ol>

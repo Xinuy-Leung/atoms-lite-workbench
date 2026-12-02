@@ -6,14 +6,14 @@ export interface SandboxMessage {
   [SANDBOX_CHANNEL]: true;
   runId: string;
   type: 'error' | 'ready';
-  payload: { message?: string; source?: string; interactive?: number };
+  payload: { message?: string; source?: string; interactive?: number; renderMs?: number };
 }
 
 function monitorScript(runId: string): string {
   return `<script>(function(){var R=${JSON.stringify(runId)};function s(t,d){try{parent.postMessage({${SANDBOX_CHANNEL}:true,runId:R,type:t,payload:d},"*")}catch(e){}}
 window.onerror=function(m,src,l){s("error",{message:String(m||"Script error"),source:(src?"":"inline")+":"+(l||0)});};
 window.addEventListener("unhandledrejection",function(e){var r=e.reason;s("error",{message:"Unhandled rejection: "+(r&&r.message?r.message:String(r))});});
-window.addEventListener("load",function(){setTimeout(function(){var q=document.querySelectorAll("button,input,select,textarea,a[href],[data-action]");s("ready",{interactive:q.length});},250);});})();</script>`;
+window.addEventListener("load",function(){setTimeout(function(){var q=document.querySelectorAll("button,input,select,textarea,a[href],[data-action]");var ms=typeof performance!=="undefined"&&typeof performance.now==="function"?Math.max(0,Math.round(performance.now())):0;s("ready",{interactive:q.length,renderMs:ms});},250);});})();</script>`;
 }
 
 /** Injects the error monitor as the very first script so it precedes app code. */
@@ -33,9 +33,13 @@ export function checkStructure(code: string): { ok: boolean; detail: string } {
     [/<script[\s>]/i, '内联 <script>'],
   ];
   const missing = required.filter(([re]) => !re.test(code)).map(([, n]) => n);
-  const external = /<(script|link|img)[^>]+(src|href)\s*=\s*["']?(https?:)?\/\//i.test(code);
+  const externalTag = /<(script|link|img|iframe|source|video|audio)[^>]+(src|href)\s*=\s*["']?(https?:)?\/\//i.test(code);
+  const externalCssImport = /@import\s+(?:url\s*\(\s*)?["']?(?:https?:)?\/\//i.test(code);
+  const externalCssUrl = /url\(\s*["']?(?:https?:)?\/\/[^)]*\)/i.test(code);
   if (missing.length) return { ok: false, detail: `缺少：${missing.join('、')}` };
-  if (external) return { ok: false, detail: '检测到外部资源引用（CDN / 远程地址）' };
+  if (externalTag || externalCssImport || externalCssUrl) {
+    return { ok: false, detail: '检测到外部资源引用（CDN / @import / url() / iframe 远程地址）' };
+  }
   return { ok: true, detail: '文档骨架完整，样式与脚本全部内联，无外部引用' };
 }
 
@@ -45,8 +49,10 @@ export function evaluateAssertions(
   code: string,
   errors: RuntimeError[],
   interactive: number | null,
+  renderMs: number | null = null,
 ): Assertion[] {
   const structure = checkStructure(code);
+  const renderNote = renderMs !== null ? `（首屏 ${renderMs} ms）` : '';
   return [
     {
       id: 'structure',
@@ -62,8 +68,8 @@ export function evaluateAssertions(
         interactive === null
           ? '沙箱未在超时时间内完成加载'
           : errors.length === 0
-            ? '未捕获到 window.onerror / unhandledrejection'
-            : `捕获 ${errors.length} 条运行时错误`,
+            ? `未捕获到 window.onerror / unhandledrejection${renderNote}`
+            : `捕获 ${errors.length} 条运行时错误${renderNote}`,
     },
     {
       id: 'interactive',

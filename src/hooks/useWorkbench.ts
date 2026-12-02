@@ -21,8 +21,10 @@ import type {
 } from '@/lib/types';
 
 const STORAGE_KEY = 'atoms-lite:workspace:v1';
+const STORAGE_DEBOUNCE_MS = 250;
 const RUN_TIMEOUT_MS = 8000;
 export const MAX_FIXES = 2;
+export const MAX_SNAPSHOTS = 5;
 
 const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
@@ -47,14 +49,37 @@ function createProject(index: number): Project {
   };
 }
 
+function trimSnapshots(
+  snapshots: Snapshot[],
+  activeVersion: number | null,
+  limit = MAX_SNAPSHOTS,
+): { snapshots: Snapshot[]; activeVersion: number | null } {
+  const list = Array.isArray(snapshots) ? snapshots : [];
+  if (list.length <= limit) {
+    const validActive = list.some((s) => s.version === activeVersion)
+      ? activeVersion
+      : list[list.length - 1]?.version ?? null;
+    return { snapshots: list, activeVersion: validActive };
+  }
+  const trimmed = list.slice(-limit);
+  const validActive = trimmed.some((s) => s.version === activeVersion)
+    ? activeVersion
+    : trimmed[trimmed.length - 1]?.version ?? null;
+  return { snapshots: trimmed, activeVersion: validActive };
+}
+
 function loadWorkspace(): Workspace {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const ws = JSON.parse(raw) as Workspace;
       if (Array.isArray(ws.projects) && ws.projects.length > 0) {
-        const activeId = ws.projects.some((p) => p.id === ws.activeId) ? ws.activeId : ws.projects[0].id;
-        return { projects: ws.projects, activeId };
+        const projects = ws.projects.map((p) => {
+          const normalized = trimSnapshots(p.snapshots, p.activeVersion);
+          return { ...p, ...normalized };
+        });
+        const activeId = projects.some((p) => p.id === ws.activeId) ? ws.activeId : projects[0].id;
+        return { projects, activeId };
       }
     }
   } catch {
@@ -64,8 +89,66 @@ function loadWorkspace(): Workspace {
   return { projects: [first], activeId: first.id };
 }
 
-function makeTrace(step: TraceEntry['step'], label: string, startedAt: number, status: TraceEntry['status'], detail: string, provider: string): TraceEntry {
-  return { id: uid(), step, label, startedAt, durationMs: Date.now() - startedAt, status, detail, provider };
+function tryPersistWorkspace(ws: Workspace): { ok: boolean; trimmed?: Workspace } {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(ws));
+    return { ok: true };
+  } catch {
+    const trimmed: Workspace = {
+      ...ws,
+      projects: ws.projects.map((p) => {
+        if (p.snapshots.length <= 1) return p;
+        const activeSnap = p.snapshots.find((s) => s.version === p.activeVersion);
+        const keep = activeSnap ? [activeSnap] : p.snapshots.slice(-1);
+        return {
+          ...p,
+          snapshots: keep,
+          activeVersion: keep[0]?.version ?? null,
+        };
+      }),
+    };
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+      return { ok: true, trimmed };
+    } catch {
+      return { ok: false };
+    }
+  }
+}
+
+function makeTrace(
+  step: TraceEntry['step'],
+  label: string,
+  startedAt: number,
+  status: TraceEntry['status'],
+  detail: string,
+  provider: string,
+  extra?: { durationMs?: number; tokens?: number; fallback?: boolean },
+): TraceEntry {
+  return {
+    id: uid(),
+    step,
+    label,
+    startedAt,
+    durationMs: extra?.durationMs ?? Math.max(1, Date.now() - startedAt),
+    status,
+    detail,
+    provider,
+    ...(extra?.tokens !== undefined ? { tokens: extra.tokens } : {}),
+    ...(extra?.fallback !== undefined ? { fallback: extra.fallback } : {}),
+  };
+}
+
+function extractPersistedRenderMs(project: Project): number | null {
+  for (let i = project.traces.length - 1; i >= 0; i -= 1) {
+    const t = project.traces[i];
+    if (t.step !== 'qa') continue;
+    const match = t.detail.match(/首屏\s*(\d+)\s*ms/);
+    if (match) return Number(match[1]);
+  }
+  const runtimeAssertion = project.assertions.find((a) => a.id === 'runtime');
+  const assertionMatch = runtimeAssertion?.detail.match(/首屏\s*(\d+)\s*ms/);
+  return assertionMatch ? Number(assertionMatch[1]) : null;
 }
 
 interface RunState {
@@ -74,8 +157,10 @@ interface RunState {
   version: number;
   startedAt: number;
   log: boolean;
+  autoHeal: boolean;
   errors: RuntimeError[];
   interactive: number | null;
+  renderMs: number | null;
   done: boolean;
   timer?: number;
 }
@@ -85,18 +170,66 @@ export type Viewport = 'desktop' | 'mobile';
 export function useWorkbench() {
   const [workspace, setWorkspace] = useState<Workspace>(loadWorkspace);
   const [busy, setBusy] = useState<StepType | null>(null);
+  const [autoRun, setAutoRun] = useState(true);
   const [run, setRun] = useState<{ runId: string; projectId: string; version: number } | null>(null);
+  const [liveRenderMs, setLiveRenderMs] = useState<{ key: string; ms: number | null }>({ key: '', ms: null });
+
   const runRef = useRef<RunState | null>(null);
   const wsRef = useRef(workspace);
   wsRef.current = workspace;
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(workspace));
-    } catch {
-      toast.error('本地存储写入失败，可能已超出浏览器配额');
+  const busyRef = useRef(busy);
+  const updateBusy = useCallback((next: StepType | null) => {
+    busyRef.current = next;
+    setBusy(next);
+  }, []);
+
+  const cancelTokenRef = useRef(0);
+  const healRunIdRef = useRef<string | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+
+  const flushWorkspace = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
     }
-  }, [workspace]);
+    if (!dirtyRef.current) return;
+    dirtyRef.current = false;
+    const res = tryPersistWorkspace(wsRef.current);
+    if (!res.ok) {
+      toast.error('本地存储写入失败，可能已超出浏览器配额');
+    } else if (res.trimmed) {
+      wsRef.current = res.trimmed;
+      setWorkspace(res.trimmed);
+      toast.warning('本地存储接近上限，已自动裁剪早期历史快照');
+    }
+  }, []);
+
+  useEffect(() => {
+    dirtyRef.current = true;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(flushWorkspace, STORAGE_DEBOUNCE_MS);
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [workspace, flushWorkspace]);
+
+  useEffect(() => {
+    const handleUnload = () => flushWorkspace();
+    window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleUnload);
+      flushWorkspace();
+    };
+  }, [flushWorkspace]);
 
   const project = workspace.projects.find((p) => p.id === workspace.activeId) ?? workspace.projects[0];
   const activeSnapshot = project.snapshots.find((s) => s.version === project.activeVersion) ?? null;
@@ -116,8 +249,10 @@ export function useWorkbench() {
       patch(r.projectId, (p) => {
         const snap = p.snapshots.find((s) => s.version === r.version);
         if (!snap || p.activeVersion !== r.version) return {};
-        const assertions = evaluateAssertions(snap.code, r.errors, r.interactive);
+        const assertions = evaluateAssertions(snap.code, r.errors, r.interactive, r.renderMs);
         const ok = assertions.every((a) => a.status === 'pass');
+        const summary = assertions.map((a) => `${a.name}${a.status === 'pass' ? '✓' : '✗'}`).join(' / ');
+        const renderSuffix = r.renderMs !== null ? ` · 首屏 ${r.renderMs} ms` : '';
         const traces = withTrace
           ? [
               ...p.traces,
@@ -126,8 +261,9 @@ export function useWorkbench() {
                 `QA 质检 · v${r.version}`,
                 r.startedAt,
                 ok ? 'ok' : 'error',
-                assertions.map((a) => `${a.name}${a.status === 'pass' ? '✓' : '✗'}`).join(' / '),
+                `${summary}${renderSuffix}`,
                 'sandbox',
+                { durationMs: r.renderMs ?? Math.max(1, Date.now() - r.startedAt) },
               ),
             ]
           : p.traces;
@@ -148,7 +284,7 @@ export function useWorkbench() {
   );
 
   const launch = useCallback(
-    (projectId: string, version: number, log: boolean) => {
+    (projectId: string, version: number, log: boolean, autoHeal = false) => {
       const prev = runRef.current;
       if (prev) {
         prev.done = true;
@@ -160,13 +296,17 @@ export function useWorkbench() {
         version,
         startedAt: Date.now(),
         log,
+        autoHeal,
         errors: [],
         interactive: null,
+        renderMs: null,
         done: false,
       };
       r.timer = window.setTimeout(() => finalize(r), RUN_TIMEOUT_MS);
       runRef.current = r;
+      healRunIdRef.current = autoHeal ? r.runId : null;
       setRun({ runId: r.runId, projectId, version });
+      setLiveRenderMs({ key: `${projectId}:${version}`, ms: null });
       patch(projectId, () => ({ qaStatus: 'running', assertions: pendingAssertions(), runtimeErrors: [] }));
     },
     [finalize, patch],
@@ -184,6 +324,12 @@ export function useWorkbench() {
         else patch(r.projectId, () => ({ runtimeErrors: [...r.errors] }));
       } else if (data.type === 'ready') {
         r.interactive = Number(data.payload.interactive ?? 0);
+        const rawRenderMs = data.payload.renderMs;
+        r.renderMs =
+          typeof rawRenderMs === 'number' && Number.isFinite(rawRenderMs)
+            ? Math.max(0, Math.round(rawRenderMs))
+            : Math.max(1, Date.now() - r.startedAt);
+        setLiveRenderMs({ key: `${r.projectId}:${r.version}`, ms: r.renderMs });
         finalize(r);
       }
     };
@@ -201,12 +347,13 @@ export function useWorkbench() {
         window.clearTimeout(r.timer);
       }
       runRef.current = null;
+      healRunIdRef.current = null;
       setRun(null);
       return;
     }
     if (r && `${r.projectId}:${r.version}` === activeKey) return;
     const [pid, v] = activeKey.split(':');
-    launch(pid, Number(v), false);
+    launch(pid, Number(v), false, false);
   }, [activeKey, launch]);
 
   useEffect(() => () => window.clearTimeout(runRef.current?.timer), []);
@@ -217,24 +364,208 @@ export function useWorkbench() {
     return snap ? instrumentHtml(snap.code, run.runId) : null;
   }, [run, project.id, project.snapshots]);
 
-  const pushSnapshot = (projectId: string, code: string, source: Snapshot['source'], label: string, extra: Partial<Project> = {}) => {
-    const p = findProject(projectId);
-    if (!p) return;
-    const version = p.snapshots.reduce((m, s) => Math.max(m, s.version), 0) + 1;
-    const snapshot: Snapshot = { version, label: `v${version} ${label}`, code, source, createdAt: Date.now() };
-    patch(projectId, (cur) => ({ snapshots: [...cur.snapshots, snapshot], activeVersion: version, ...extra }));
-    launch(projectId, version, true);
-  };
+  const pushSnapshot = useCallback(
+    (
+      projectId: string,
+      code: string,
+      source: Snapshot['source'],
+      label: string,
+      extra: Partial<Project> = {},
+      autoHeal = false,
+    ) => {
+      const p = wsRef.current.projects.find((item) => item.id === projectId);
+      if (!p) return;
+      const version = p.snapshots.reduce((m, s) => Math.max(m, s.version), 0) + 1;
+      const snapshot: Snapshot = { version, label: `v${version} ${label}`, code, source, createdAt: Date.now() };
+      patch(projectId, (cur) => {
+        const nextVersion = Math.max(version, cur.snapshots.reduce((m, s) => Math.max(m, s.version), 0) + 1);
+        const finalSnap = nextVersion === version ? snapshot : { ...snapshot, version: nextVersion, label: `v${nextVersion} ${label}` };
+        const trimmed = trimSnapshots([...cur.snapshots, finalSnap], finalSnap.version, MAX_SNAPSHOTS);
+        return { ...trimmed, ...extra };
+      });
+      launch(projectId, version, true, autoHeal);
+    },
+    [launch, patch],
+  );
 
-  const recordTrace = (projectId: string, entry: TraceEntry) =>
-    patch(projectId, (p) => ({ traces: [...p.traces, entry] }));
+  const recordTrace = useCallback(
+    (projectId: string, entry: TraceEntry) =>
+      patch(projectId, (p) => ({ traces: [...p.traces, entry] })),
+    [patch],
+  );
+
+  const executeFix = useCallback(
+    async (targetProjectId: string, expectedVersion: number, isAuto: boolean) => {
+      const p = wsRef.current.projects.find((item) => item.id === targetProjectId);
+      const snap = p?.snapshots.find((s) => s.version === expectedVersion);
+      if (!p || !snap || p.activeVersion !== expectedVersion || p.fixCount >= MAX_FIXES || busyRef.current !== null) {
+        return;
+      }
+      const token = cancelTokenRef.current;
+      const attempt = p.fixCount + 1;
+      updateBusy('fix');
+      const startedAt = Date.now();
+      try {
+        const res = await runAgentStep({
+          stepType: 'fix',
+          requirement: p.requirement,
+          context: { plan: p.plan, code: snap.code, errors: p.runtimeErrors, attempt, handoff: qaHandoff(p) },
+        });
+        if (cancelTokenRef.current !== token || wsRef.current.activeId !== targetProjectId) return;
+        const latest = wsRef.current.projects.find((item) => item.id === targetProjectId);
+        if (!latest || latest.activeVersion !== expectedVersion) return;
+
+        recordTrace(
+          targetProjectId,
+          makeTrace(
+            'fix',
+            `QA ${isAuto ? '自动' : ''}自愈修复 #${attempt}`,
+            startedAt,
+            'ok',
+            res.notes,
+            res.provider,
+            { tokens: res.tokens, fallback: res.fallback },
+          ),
+        );
+        pushSnapshot(targetProjectId, res.code ?? snap.code, 'fix', `自愈修复 #${attempt}`, { fixCount: attempt }, true);
+      } catch (e) {
+        if (cancelTokenRef.current === token) {
+          recordTrace(targetProjectId, makeTrace('fix', `QA 自愈修复 #${attempt}`, startedAt, 'error', String(e), 'local-preset'));
+          toast.error('修复失败');
+        }
+      } finally {
+        if (cancelTokenRef.current === token) {
+          updateBusy(null);
+        }
+      }
+    },
+    [pushSnapshot, recordTrace, updateBusy],
+  );
+
+  // Automatic finite self-healing when an active build/fix/drill run fails QA (strictly capped at MAX_FIXES = 2).
+  useEffect(() => {
+    if (busy !== null) return;
+    if (project.qaStatus !== 'fail') return;
+    if (project.fixCount >= MAX_FIXES) return;
+    const r = runRef.current;
+    if (!r || r.projectId !== project.id || r.version !== project.activeVersion) return;
+    if (healRunIdRef.current !== r.runId) return;
+
+    healRunIdRef.current = null;
+    const timer = window.setTimeout(() => {
+      void executeFix(project.id, r.version, true);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [busy, executeFix, project.activeVersion, project.fixCount, project.id, project.qaStatus]);
+
+  const runPipeline = useCallback(
+    async (targetProjectId = project.id, requirementOverride?: string) => {
+      if (busyRef.current !== null) return;
+      const p = wsRef.current.projects.find((item) => item.id === targetProjectId);
+      if (!p) return;
+      const requirement = (requirementOverride ?? p.requirement).trim();
+      if (!requirement) {
+        toast.error('请先填写需求或选择一个预设场景');
+        return;
+      }
+
+      const token = ++cancelTokenRef.current;
+      healRunIdRef.current = null;
+      updateBusy('plan');
+      const planStart = Date.now();
+      let generatedPlan: Plan | null = null;
+
+      try {
+        const resPlan = await runAgentStep({
+          stepType: 'plan',
+          requirement,
+          context: { handoff: planHandoff({ ...p, requirement }) },
+        });
+        if (cancelTokenRef.current !== token || wsRef.current.activeId !== targetProjectId) return;
+        generatedPlan = resPlan.plan ?? null;
+        if (!generatedPlan) {
+          throw new Error('未生成有效结构化方案');
+        }
+        patch(targetProjectId, (cur) => ({
+          plan: generatedPlan,
+          planConfirmed: true,
+          traces: [
+            ...cur.traces,
+            makeTrace('plan', 'PM & Architect · 结构化方案', planStart, 'ok', resPlan.notes, resPlan.provider, {
+              tokens: resPlan.tokens,
+              fallback: resPlan.fallback,
+            }),
+          ],
+        }));
+      } catch (e) {
+        if (cancelTokenRef.current === token) {
+          recordTrace(targetProjectId, makeTrace('plan', 'PM & Architect · 结构化方案', planStart, 'error', String(e), 'local-preset'));
+          toast.error('方案生成失败');
+          updateBusy(null);
+        }
+        return;
+      }
+
+      updateBusy('build');
+      const buildStart = Date.now();
+      try {
+        const resBuild = await runAgentStep({
+          stepType: 'build',
+          requirement,
+          context: { plan: generatedPlan, handoff: buildHandoff(generatedPlan) },
+        });
+        if (cancelTokenRef.current !== token || wsRef.current.activeId !== targetProjectId) return;
+        const latest = wsRef.current.projects.find((item) => item.id === targetProjectId);
+        if (!latest || !latest.planConfirmed) return;
+
+        recordTrace(
+          targetProjectId,
+          makeTrace('build', 'Full-Stack Engineer · 单文件应用', buildStart, 'ok', resBuild.notes, resBuild.provider, {
+            tokens: resBuild.tokens,
+            fallback: resBuild.fallback,
+          }),
+        );
+        pushSnapshot(
+          targetProjectId,
+          resBuild.code ?? '',
+          'build',
+          latest.snapshots.length ? '重新构建' : '初始构建',
+          { fixCount: 0 },
+          true,
+        );
+      } catch (e) {
+        if (cancelTokenRef.current === token) {
+          recordTrace(targetProjectId, makeTrace('build', 'Full-Stack Engineer · 单文件应用', buildStart, 'error', String(e), 'local-preset'));
+          toast.error('应用生成失败');
+        }
+      } finally {
+        if (cancelTokenRef.current === token) {
+          updateBusy(null);
+        }
+      }
+    },
+    [patch, project.id, pushSnapshot, recordTrace, updateBusy],
+  );
+
+  const renderMs =
+    liveRenderMs.key === activeKey && liveRenderMs.ms !== null
+      ? liveRenderMs.ms
+      : extractPersistedRenderMs(project);
 
   const actions = {
+    setAutoRun,
     createProject() {
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
       const p = createProject(wsRef.current.projects.length + 1);
       setWorkspace((ws) => ({ projects: [p, ...ws.projects], activeId: p.id }));
     },
     switchProject(id: string) {
+      if (id === project.id) return;
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
       setWorkspace((ws) => ({ ...ws, activeId: id }));
     },
     renameProject(name: string) {
@@ -246,11 +577,21 @@ export function useWorkbench() {
     applyPreset(presetId: string) {
       const preset = SCENARIOS.find((s) => s.id === presetId);
       if (!preset) return;
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
       patch(project.id, (p) => ({
         requirement: preset.requirement,
         scenario: preset.id,
+        planConfirmed: false,
         name: p.name.startsWith('未命名项目') || SCENARIOS.some((s) => s.name === p.name) ? preset.name : p.name,
       }));
+      if (autoRun) {
+        void runPipeline(project.id, preset.requirement);
+      }
+    },
+    runPipeline() {
+      return runPipeline(project.id);
     },
     async generatePlan() {
       const p = project;
@@ -258,17 +599,30 @@ export function useWorkbench() {
         toast.error('请先填写需求或选择一个预设场景');
         return;
       }
-      setBusy('plan');
+      const token = ++cancelTokenRef.current;
+      healRunIdRef.current = null;
+      updateBusy('plan');
       const startedAt = Date.now();
       try {
         const res = await runAgentStep({ stepType: 'plan', requirement: p.requirement, context: { handoff: planHandoff(p) } });
+        if (cancelTokenRef.current !== token || wsRef.current.activeId !== p.id) return;
         patch(p.id, () => ({ plan: res.plan ?? null, planConfirmed: false }));
-        recordTrace(p.id, makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'ok', res.notes, res.provider));
+        recordTrace(
+          p.id,
+          makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'ok', res.notes, res.provider, {
+            tokens: res.tokens,
+            fallback: res.fallback,
+          }),
+        );
       } catch (e) {
-        recordTrace(p.id, makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'error', String(e), 'local-preset'));
-        toast.error('方案生成失败');
+        if (cancelTokenRef.current === token) {
+          recordTrace(p.id, makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'error', String(e), 'local-preset'));
+          toast.error('方案生成失败');
+        }
       } finally {
-        setBusy(null);
+        if (cancelTokenRef.current === token) {
+          updateBusy(null);
+        }
       }
     },
     updatePlan(plan: Plan) {
@@ -293,12 +647,17 @@ export function useWorkbench() {
       toast.success('方案已确认并锁定，交接给 Full-Stack Engineer');
     },
     unlockPlan() {
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
       patch(project.id, () => ({ planConfirmed: false }));
     },
     async build() {
       const p = project;
       if (!p.planConfirmed || !p.plan) return;
-      setBusy('build');
+      const token = ++cancelTokenRef.current;
+      healRunIdRef.current = null;
+      updateBusy('build');
       const startedAt = Date.now();
       try {
         const res = await runAgentStep({
@@ -306,52 +665,55 @@ export function useWorkbench() {
           requirement: p.requirement,
           context: { plan: p.plan, handoff: buildHandoff(p.plan) },
         });
-        recordTrace(p.id, makeTrace('build', 'Full-Stack Engineer · 单文件应用', startedAt, 'ok', res.notes, res.provider));
-        pushSnapshot(p.id, res.code ?? '', 'build', p.snapshots.length ? '重新构建' : '初始构建', { fixCount: 0 });
+        if (cancelTokenRef.current !== token || wsRef.current.activeId !== p.id) return;
+        const latest = findProject(p.id);
+        if (!latest || !latest.planConfirmed) return;
+        recordTrace(
+          p.id,
+          makeTrace('build', 'Full-Stack Engineer · 单文件应用', startedAt, 'ok', res.notes, res.provider, {
+            tokens: res.tokens,
+            fallback: res.fallback,
+          }),
+        );
+        pushSnapshot(p.id, res.code ?? '', 'build', latest.snapshots.length ? '重新构建' : '初始构建', { fixCount: 0 }, true);
       } catch (e) {
-        recordTrace(p.id, makeTrace('build', 'Full-Stack Engineer · 单文件应用', startedAt, 'error', String(e), 'local-preset'));
-        toast.error('应用生成失败');
+        if (cancelTokenRef.current === token) {
+          recordTrace(p.id, makeTrace('build', 'Full-Stack Engineer · 单文件应用', startedAt, 'error', String(e), 'local-preset'));
+          toast.error('应用生成失败');
+        }
       } finally {
-        setBusy(null);
+        if (cancelTokenRef.current === token) {
+          updateBusy(null);
+        }
       }
     },
     async fix() {
-      const p = project;
-      const snap = activeSnapshot;
-      if (!snap || p.fixCount >= MAX_FIXES) return;
-      const attempt = p.fixCount + 1;
-      setBusy('fix');
-      const startedAt = Date.now();
-      try {
-        const res = await runAgentStep({
-          stepType: 'fix',
-          requirement: p.requirement,
-          context: { plan: p.plan, code: snap.code, errors: p.runtimeErrors, attempt, handoff: qaHandoff(p) },
-        });
-        recordTrace(p.id, makeTrace('fix', `QA 自愈修复 #${attempt}`, startedAt, 'ok', res.notes, res.provider));
-        pushSnapshot(p.id, res.code ?? snap.code, 'fix', `自愈修复 #${attempt}`, { fixCount: attempt });
-      } catch (e) {
-        recordTrace(p.id, makeTrace('fix', `QA 自愈修复 #${attempt}`, startedAt, 'error', String(e), 'local-preset'));
-        toast.error('修复失败');
-      } finally {
-        setBusy(null);
-      }
+      if (!activeSnapshot) return;
+      healRunIdRef.current = null;
+      await executeFix(project.id, activeSnapshot.version, false);
     },
     injectFaultDrill() {
       if (!activeSnapshot) return;
-      pushSnapshot(project.id, injectFault(activeSnapshot.code), 'drill', '故障演练');
-      toast.message('已注入一个运行时故障，观察诊断条与自愈流程');
+      cancelTokenRef.current += 1;
+      pushSnapshot(project.id, injectFault(activeSnapshot.code), 'drill', '故障演练', {}, true);
+      toast.message(
+        project.fixCount < MAX_FIXES
+          ? '已注入一个运行时故障，即将自动触发 QA 自愈修复'
+          : '已注入一个运行时故障（已达自愈上限，不再自动修复）',
+      );
     },
     selectVersion(version: number) {
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
       patch(project.id, () => ({ activeVersion: version }));
-      launch(project.id, version, true);
+      launch(project.id, version, true, false);
     },
     rerun() {
-      if (project.activeVersion !== null) launch(project.id, project.activeVersion, true);
+      if (project.activeVersion !== null) launch(project.id, project.activeVersion, true, false);
     },
   };
 
-  return { workspace, project, activeSnapshot, busy, run, sandboxDoc, actions };
+  return { workspace, project, activeSnapshot, busy, autoRun, run, renderMs, sandboxDoc, actions };
 }
 
 export type Workbench = ReturnType<typeof useWorkbench>;
