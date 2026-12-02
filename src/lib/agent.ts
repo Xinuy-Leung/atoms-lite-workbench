@@ -100,9 +100,16 @@ function classifyHttpError(status: number, rawBody: string): string {
   return `代理返回 HTTP ${status}${snippet ? `（${snippet}）` : ''}，已切换本地兜底`;
 }
 
+interface SseReadState {
+  result: Partial<AgentStepResult> | null;
+  chars: number;
+  reasoningChars: number;
+}
+
 async function readSseStepResult(
   body: ReadableStream<Uint8Array>,
   onProgress?: (progress: AgentStepProgress) => void,
+  state?: SseReadState,
 ): Promise<Partial<AgentStepResult> | null> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -130,6 +137,10 @@ async function readSseStepResult(
         const chars = typeof parsed.chars === 'number' ? parsed.chars : streamedCode.length;
         const reasoningChars = typeof parsed.reasoningChars === 'number' ? parsed.reasoningChars : 0;
         const elapsedMs = typeof parsed.elapsedMs === 'number' ? parsed.elapsedMs : 0;
+        if (state) {
+          state.chars = chars;
+          state.reasoningChars = reasoningChars;
+        }
         const message =
           chars > 0
             ? `正在流式生成（已接收 ${chars} 字符）`
@@ -139,6 +150,7 @@ async function readSseStepResult(
         onProgress?.({ chars, reasoningChars, elapsedMs, code: streamedCode, message });
       } else if (eventName === 'result') {
         finalResult = parsed as Partial<AgentStepResult>;
+        if (state) state.result = finalResult;
       }
     } catch {
       // Ignore malformed SSE event payload.
@@ -171,6 +183,8 @@ export async function runAgentStep(
   req: AgentStepRequest,
   onProgress?: (progress: AgentStepProgress) => void,
 ): Promise<AgentStepResult> {
+  const startedAt = Date.now();
+  const sseState: SseReadState = { result: null, chars: 0, reasoningChars: 0 };
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
 
@@ -188,16 +202,21 @@ export async function runAgentStep(
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
-      return localFallback(req, classifyHttpError(response.status, errBody));
+      const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
+      return localFallback(req, `${classifyHttpError(response.status, errBody)}（耗时 ${sec}s）`);
     }
 
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
     let data: Partial<AgentStepResult> | null = null;
 
     if (contentType.includes('text/event-stream') && response.body) {
-      data = await readSseStepResult(response.body, onProgress);
+      data = await readSseStepResult(response.body, onProgress, sseState);
       if (!data) {
-        return localFallback(req, '流式连接意外中断（未收到完整结果），已切换本地兜底');
+        const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
+        return localFallback(
+          req,
+          `长连接流式中断（耗时 ${sec}s，已接收正文 ${sseState.chars} 字符），可能触发云端网关时长限制`,
+        );
       }
     } else {
       data = (await response.json()) as Partial<AgentStepResult>;
@@ -225,9 +244,13 @@ export async function runAgentStep(
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     const msg = err instanceof Error ? err.message : String(err);
+    const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
+    const partialHint = sseState.chars > 0 ? `，已接收正文 ${sseState.chars} 字符` : '';
     return localFallback(
       req,
-      isAbort ? `前端请求超时（>${CLIENT_TIMEOUT_MS}ms），已切换本地兜底` : `代理网络中断（${msg}），已切换本地兜底`,
+      isAbort
+        ? `前端请求超时（>${CLIENT_TIMEOUT_MS}ms），已切换本地兜底`
+        : `长连接流式中断（耗时 ${sec}s${partialHint}：${msg}），可能触发云端网关时长限制`,
     );
   } finally {
     window.clearTimeout(timer);

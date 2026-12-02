@@ -186,6 +186,7 @@ export type Viewport = 'desktop' | 'mobile';
 
 export interface StepProgress {
   step: StepType;
+  attempt?: number;
   startedAt: number;
   elapsedMs: number;
   chars: number;
@@ -550,7 +551,14 @@ export function useWorkbench() {
         if (attempt > 1) {
           setStepProgress((cur) =>
             cur && cur.step === 'build'
-              ? { ...cur, chars: 0, reasoningChars: 0, code: '', message: '首次构建未获可用源码，正在自动重试 (1/1)…' }
+              ? {
+                  ...cur,
+                  attempt,
+                  chars: 0,
+                  reasoningChars: 0,
+                  code: '',
+                  message: '首次构建未获可用源码，正在自动重试 (1/1)…',
+                }
               : cur,
           );
         }

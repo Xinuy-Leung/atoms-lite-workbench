@@ -318,24 +318,30 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
   }
 
   const plan = req.context?.plan ?? buildPresetPlan(req.requirement);
+  const compactPlan = {
+    title: plan.title,
+    summary: plan.summary,
+    features: plan.features,
+    dataModel: plan.dataModel,
+  };
   const scaffoldRules = [
-    '输出约束（直接输出代码，避免冗长思考；紧凑精炼控制在 90~160 行）：',
-    '1. 仅输出完整单文件 HTML5（<!DOCTYPE html> 至 </html>），禁止额外说明或代码注释。',
-    '2. 语义结构 + viewport meta（390px 移动端可用）；全部 CSS 放单一 <style>（使用 :root 变量），全部 JS 放 <body> 底部单一 <script>。',
+    '输出约束（务必极致精简以控制耗时在 15 秒内；总代码控制在 60~120 行、< 4000 字符）：',
+    '1. 只输出单文件 HTML5（<!DOCTYPE html> 至 </html>），禁止注释、禁止解释文字、禁止思考废话。',
+    '2. 语义结构 + viewport meta（390px 可用）；全部 CSS 合并为 <=15 行的单一 <style>（含 :root 变量），全部 JS 放 <body> 底部单一 <script>。',
     '3. 严禁任何外部 CDN、外链脚本/样式/字体/图片、@import 或 <iframe>。',
-    '4. 使用集中状态 + 容器事件委托，对动态文本做 HTML 转义；处理空状态、表单校验与边界值。',
-    '5. localStorage 读写必须 try/catch 包裹并在受限时降级内存对象；禁止冗余示例数据或大段重复样式。',
+    '4. 集中状态 + 容器事件委托 + HTML 转义；处理空状态与表单校验；最多预置 1~2 条示例数据。',
+    '5. localStorage 读写用 try/catch 包裹，受限时自动降级内存对象。',
   ].join('\n');
 
   if (req.stepType === 'build') {
     return [
       {
         role: 'system',
-        content: `全栈前端工程师：按锁定方案输出紧凑、零注释、可直接运行的中文单文件网页应用。\n${scaffoldRules}`,
+        content: `极简全栈工程师：按锁定方案直接输出紧凑、零注释、可立即运行的中文单文件应用。\n${scaffoldRules}`,
       },
       {
         role: 'user',
-        content: `需求：${req.requirement}\n锁定方案：\n${JSON.stringify(plan)}`,
+        content: `需求：${req.requirement}\n方案：${JSON.stringify(compactPlan)}`,
       },
     ];
   }
@@ -435,6 +441,16 @@ function extractTokens(payload: unknown): number | undefined {
   const completionTokens = typeof u.completion_tokens === 'number' ? u.completion_tokens : 0;
   const sum = promptTokens + completionTokens;
   return sum > 0 ? sum : undefined;
+}
+
+function resolveModel(stepType: StepType, env: ServerEnv): string {
+  const perStep =
+    stepType === 'plan'
+      ? env.LLM_PLAN_MODEL
+      : stepType === 'build'
+        ? env.LLM_BUILD_MODEL
+        : env.LLM_FIX_MODEL;
+  return perStep?.trim() || env.LLM_MODEL?.trim() || DEFAULT_MODEL;
 }
 
 function resolveMaxTokens(rawMaxTokens?: string): number | undefined {
@@ -687,7 +703,7 @@ async function executeAgentStep(
 
   const env = getEnv(customEnv);
   const apiKey = env.LLM_API_KEY?.trim();
-  const model = env.LLM_MODEL?.trim() || DEFAULT_MODEL;
+  const model = resolveModel(req.stepType, env);
   if (!apiKey) {
     logDiagnostic({
       stepType: req.stepType,
@@ -715,6 +731,12 @@ async function executeAgentStep(
     };
     if (configuredMaxTokens !== undefined) {
       requestPayload.max_tokens = configuredMaxTokens;
+    }
+    if (env.LLM_REASONING_EFFORT?.trim()) {
+      requestPayload.reasoning_effort = env.LLM_REASONING_EFFORT.trim();
+    }
+    if (env.LLM_DISABLE_THINKING === 'true') {
+      requestPayload.thinking = { type: 'disabled' };
     }
 
     const fetchInit: EdgeOneFetchInit = {
@@ -875,7 +897,9 @@ function encodeSseEvent(encoder: TextEncoder, event: string, data: unknown): Uin
  */
 export function handleAgentStepStream(rawBody: unknown, customEnv?: ServerEnv): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
+  const streamStartedAt = Date.now();
   let lastProgressAt = 0;
+  let lastEmitAt = Date.now();
   let pendingDelta = '';
   let latestChars = 0;
   let latestReasoningChars = 0;
@@ -892,6 +916,7 @@ export function handleAgentStepStream(rawBody: unknown, customEnv?: ServerEnv): 
           elapsedMs: latestElapsedMs,
         };
         pendingDelta = '';
+        lastEmitAt = Date.now();
         try {
           controller.enqueue(encodeSseEvent(encoder, 'progress', payload));
         } catch {
@@ -899,8 +924,28 @@ export function handleAgentStepStream(rawBody: unknown, customEnv?: ServerEnv): 
         }
       };
 
+      const heartbeat = setInterval(() => {
+        const now = Date.now();
+        if (now - lastEmitAt < 3500) return;
+        lastEmitAt = now;
+        try {
+          controller.enqueue(encoder.encode(': keepalive\n\n'));
+          controller.enqueue(
+            encodeSseEvent(encoder, 'progress', {
+              delta: '',
+              chars: latestChars,
+              reasoningChars: latestReasoningChars,
+              elapsedMs: now - streamStartedAt,
+            }),
+          );
+        } catch {
+          // Client closed stream.
+        }
+      }, 4000);
+
       try {
         controller.enqueue(encodeSseEvent(encoder, 'status', { phase: 'connecting' }));
+        lastEmitAt = Date.now();
         const result = await executeAgentStep(rawBody, customEnv, (ev) => {
           pendingDelta += ev.delta;
           latestChars = ev.chars;
@@ -924,6 +969,7 @@ export function handleAgentStepStream(rawBody: unknown, customEnv?: ServerEnv): 
           // Stream closed.
         }
       } finally {
+        clearInterval(heartbeat);
         try {
           controller.close();
         } catch {

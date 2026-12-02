@@ -102,7 +102,9 @@ export function SandboxPanel({ wb }: { wb: Workbench }) {
               {stepProgress.step === 'plan'
                 ? '01 PM 规划中'
                 : stepProgress.step === 'build'
-                  ? '02 工程师流式构建中'
+                  ? stepProgress.attempt === 2
+                    ? '02 工程师重试构建 (1/1)'
+                    : '02 工程师流式构建中'
                   : '03 QA 自愈修复中'}{' '}
               · {stepProgress.message}
             </span>
@@ -152,6 +154,8 @@ export function SandboxPanel({ wb }: { wb: Workbench }) {
                 className="h-full w-full border-0"
               />
             </div>
+          ) : busy === 'build' && stepProgress ? (
+            <BuildingGuide progress={stepProgress} onViewSource={() => setTab('source')} />
           ) : (
             <EmptyGuide />
           )}
@@ -164,6 +168,32 @@ export function SandboxPanel({ wb }: { wb: Workbench }) {
         )}
         {tab === 'trace' && <TraceView wb={wb} />}
       </div>
+    </div>
+  );
+}
+
+function BuildingGuide({
+  progress,
+  onViewSource,
+}: {
+  progress: StepProgress;
+  onViewSource: () => void;
+}) {
+  return (
+    <div className="mt-[12vh] max-w-md rounded-md border border-[#DAD6CE] bg-white p-6">
+      <p className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#E8501F]">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+        Sandbox · building{progress.attempt === 2 ? ' (retry 1/1)' : ''}
+      </p>
+      <h2 className="mt-2 text-lg font-semibold leading-tight text-[#16181D]">
+        正在生成单文件应用…
+      </h2>
+      <p className="mt-2 font-mono text-xs tabular-nums text-[#6B6860]">
+        {progress.message} · {(progress.elapsedMs / 1000).toFixed(1)}s
+      </p>
+      <Btn variant="outline" className="mt-4" onClick={onViewSource}>
+        查看实时源码流 →
+      </Btn>
     </div>
   );
 }
@@ -218,13 +248,13 @@ function SourceView({ code, streaming }: { code: string | null; streaming: StepP
         </div>
       )}
       <div className="relative min-h-0 flex-1">
-        <Btn
-          variant="outline"
-          className="absolute right-4 top-3 z-10 bg-white"
+        <button
+          type="button"
           onClick={() => navigator.clipboard.writeText(displayCode).then(() => toast.success('源码已复制'), () => toast.error('复制失败'))}
+          className="absolute right-4 top-3 z-10 inline-flex h-8 items-center justify-center gap-1.5 rounded border border-[#DAD6CE] bg-white px-3 text-xs font-medium text-[#16181D] transition-colors duration-150 hover:bg-[#F4F2EE]"
         >
           <Copy className="h-3.5 w-3.5" aria-hidden /> 复制
-        </Btn>
+        </button>
         <pre className="h-full max-h-[calc(100vh-110px)] overflow-auto bg-[#16181D] py-4 font-mono text-[12px] leading-[1.6] text-[#E8E4DC]">
           {lines.map((l, i) => (
             <div key={i} className="flex">
