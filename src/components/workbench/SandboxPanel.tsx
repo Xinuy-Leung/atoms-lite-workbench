@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Circle, Copy, Download, Loader2, Monitor, RotateCw, Smartphone, Wrench, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
-import { MAX_FIXES, type Viewport, type Workbench } from '@/hooks/useWorkbench';
+import { MAX_FIXES, type StepProgress, type Viewport, type Workbench } from '@/hooks/useWorkbench';
 import { Btn } from './Btn';
 
 type Tab = 'preview' | 'source' | 'trace';
@@ -23,7 +23,7 @@ function downloadHtml(name: string, version: number, code: string) {
 }
 
 export function SandboxPanel({ wb }: { wb: Workbench }) {
-  const { project, activeSnapshot, busy, run, sandboxDoc, actions } = wb;
+  const { project, activeSnapshot, busy, stepProgress, run, sandboxDoc, actions } = wb;
   const [tab, setTab] = useState<Tab>('preview');
   const [viewport, setViewport] = useState<Viewport>('desktop');
   const fixesLeft = MAX_FIXES - project.fixCount;
@@ -94,6 +94,23 @@ export function SandboxPanel({ wb }: { wb: Workbench }) {
         </div>
       </div>
 
+      {busy && stepProgress && (
+        <div className="flex items-center justify-between gap-3 border-b border-[#DAD6CE] bg-[#FAF9F6] px-4 py-2 font-mono text-xs tabular-nums text-[#16181D]">
+          <span className="flex items-center gap-2 truncate">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E8501F]" aria-hidden />
+            <span className="truncate">
+              {stepProgress.step === 'plan'
+                ? '01 PM 规划中'
+                : stepProgress.step === 'build'
+                  ? '02 工程师流式构建中'
+                  : '03 QA 自愈修复中'}{' '}
+              · {stepProgress.message}
+            </span>
+          </span>
+          <span className="shrink-0 text-[#6B6860]">{(stepProgress.elapsedMs / 1000).toFixed(1)}s</span>
+        </div>
+      )}
+
       {project.runtimeErrors.length > 0 && (
         <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-[#C8342B]/30 bg-[#C8342B]/[0.08] px-4 py-2.5 text-[#C8342B]">
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
@@ -139,7 +156,12 @@ export function SandboxPanel({ wb }: { wb: Workbench }) {
             <EmptyGuide />
           )}
         </div>
-        {tab === 'source' && <SourceView code={activeSnapshot?.code ?? null} />}
+        {tab === 'source' && (
+          <SourceView
+            code={activeSnapshot?.code ?? null}
+            streaming={busy === 'build' || busy === 'fix' ? stepProgress : null}
+          />
+        )}
         {tab === 'trace' && <TraceView wb={wb} />}
       </div>
     </div>
@@ -164,26 +186,54 @@ function EmptyGuide() {
   );
 }
 
-function SourceView({ code }: { code: string | null }) {
-  if (!code) return <p className="p-6 text-xs text-[#6B6860]">尚未生成源码。</p>;
-  const lines = code.split('\n');
+function SourceView({ code, streaming }: { code: string | null; streaming: StepProgress | null }) {
+  const isStreaming = Boolean(streaming && (streaming.step === 'build' || streaming.step === 'fix'));
+  const displayCode = isStreaming && streaming?.code ? streaming.code : code;
+
+  if (!displayCode) {
+    if (isStreaming && streaming) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+          <Loader2 className="h-5 w-5 animate-spin text-[#E8501F]" aria-hidden />
+          <p className="font-mono text-xs tabular-nums text-[#16181D]">
+            {streaming.message} · {(streaming.elapsedMs / 1000).toFixed(1)}s
+          </p>
+          <p className="text-xs text-[#6B6860]">模型输出正文首包后，将在此实时渲染流式源码。</p>
+        </div>
+      );
+    }
+    return <p className="p-6 text-xs text-[#6B6860]">尚未生成源码。</p>;
+  }
+
+  const lines = displayCode.split('\n');
   return (
-    <div className="relative h-full">
-      <Btn
-        variant="outline"
-        className="absolute right-4 top-3 z-10 bg-white"
-        onClick={() => navigator.clipboard.writeText(code).then(() => toast.success('源码已复制'), () => toast.error('复制失败'))}
-      >
-        <Copy className="h-3.5 w-3.5" aria-hidden /> 复制
-      </Btn>
-      <pre className="h-full max-h-[calc(100vh-110px)] overflow-auto bg-[#16181D] py-4 font-mono text-[12px] leading-[1.6] text-[#E8E4DC]">
-        {lines.map((l, i) => (
-          <div key={i} className="flex">
-            <span className="w-12 shrink-0 select-none pr-4 text-right text-[#6B6860]">{i + 1}</span>
-            <span className="whitespace-pre-wrap break-all pr-4">{l}</span>
-          </div>
-        ))}
-      </pre>
+    <div className="flex h-full flex-col">
+      {isStreaming && streaming && (
+        <div className="flex items-center justify-between border-b border-[#2A2D35] bg-[#1D2027] px-4 py-2 font-mono text-[11px] tabular-nums text-[#E8E4DC]">
+          <span className="flex items-center gap-2">
+            <Loader2 className="h-3 w-3 animate-spin text-[#E8501F]" aria-hidden />
+            流式输出源码中 · {streaming.chars} 字符 · {lines.length} 行
+          </span>
+          <span className="text-[#9CA3AF]">{(streaming.elapsedMs / 1000).toFixed(1)}s</span>
+        </div>
+      )}
+      <div className="relative min-h-0 flex-1">
+        <Btn
+          variant="outline"
+          className="absolute right-4 top-3 z-10 bg-white"
+          onClick={() => navigator.clipboard.writeText(displayCode).then(() => toast.success('源码已复制'), () => toast.error('复制失败'))}
+        >
+          <Copy className="h-3.5 w-3.5" aria-hidden /> 复制
+        </Btn>
+        <pre className="h-full max-h-[calc(100vh-110px)] overflow-auto bg-[#16181D] py-4 font-mono text-[12px] leading-[1.6] text-[#E8E4DC]">
+          {lines.map((l, i) => (
+            <div key={i} className="flex">
+              <span className="w-12 shrink-0 select-none pr-4 text-right text-[#6B6860]">{i + 1}</span>
+              <span className="whitespace-pre-wrap break-all pr-4">{l}</span>
+            </div>
+          ))}
+        </pre>
+      </div>
     </div>
   );
 }

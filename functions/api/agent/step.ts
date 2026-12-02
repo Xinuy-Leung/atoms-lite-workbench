@@ -1,4 +1,9 @@
-import { handleAgentStep, normalizeStepRequest, type ServerEnv } from '../../../api/_lib/agentStepCore';
+import {
+  handleAgentStep,
+  handleAgentStepStream,
+  normalizeStepRequest,
+  type ServerEnv,
+} from '../../../api/_lib/agentStepCore';
 
 export interface EdgeOneContext {
   request: Request;
@@ -14,6 +19,12 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
+function wantsSse(request: Request, body: unknown): boolean {
+  const accept = request.headers.get('accept') || '';
+  const bodyStream = Boolean(body && typeof body === 'object' && (body as Record<string, unknown>).stream === true);
+  return bodyStream || accept.includes('text/event-stream');
+}
+
 export async function onRequestPost(context: EdgeOneContext): Promise<Response> {
   let body: unknown;
   try {
@@ -24,6 +35,17 @@ export async function onRequestPost(context: EdgeOneContext): Promise<Response> 
 
   if (!normalizeStepRequest(body)) {
     return jsonResponse({ error: 'Invalid stepType or request body', fallback: true }, 400);
+  }
+
+  if (wantsSse(context.request, body)) {
+    return new Response(handleAgentStepStream(body, context.env), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      },
+    });
   }
 
   const result = await handleAgentStep(body, context.env);

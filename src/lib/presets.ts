@@ -79,17 +79,18 @@ export const SCENARIOS: ScenarioPreset[] = [
 
 export function detectScenario(requirement: string): ScenarioId {
   const text = requirement.toLowerCase();
-  if (/番茄|倒计时|计时器|pomodoro|打卡|habit|笔记|书签|备忘/.test(text)) {
+  if (/番茄|倒计时|计时器|pomodoro|换算|单位|converter|打卡|habit|笔记|书签|备忘/.test(text)) {
     return 'custom';
   }
-  if (/看板|kanban|三列看板|任务流转|团队.*任务/.test(text)) return 'kanban';
-  if (/记账|收支|账单|记一笔|ledger/.test(text)) return 'ledger';
+  if (/记账|收支|账单|记一笔|预算|ledger/.test(text)) return 'ledger';
+  if (/三列看板|任务看板|任务流转|kanban|团队.*任务/.test(text)) return 'kanban';
   if (/报名.*签到|签到.*报名|签到码|活动报名/.test(text)) return 'event';
   return 'custom';
 }
 
 function extractCustomTitle(requirement: string): string {
   const cleaned = requirement
+    .replace(/\*\*/g, '')
     .trim()
     .replace(/^(?:请帮我|帮我|请)?(?:做|制作|生成|构建|开发|设计|写)?一个/, '')
     .replace(/应用$|工具$|页面$|系统$/, '')
@@ -99,7 +100,7 @@ function extractCustomTitle(requirement: string): string {
 }
 
 function extractCustomFeatures(requirement: string): string[] {
-  const raw = requirement.replace(/^[^：:]+[：:]/, '');
+  const raw = requirement.replace(/\*\*/g, '').replace(/^[^：:]+[：:]/, '');
   const parts = raw
     .split(/[，,、;；。\n]+/)
     .map((s) => s.trim())
@@ -117,11 +118,23 @@ function extractCustomFeatures(requirement: string): string[] {
 export function buildPresetPlan(requirement: string): Plan {
   const scenario = detectScenario(requirement);
   const preset = SCENARIOS.find((s) => s.id === scenario);
-  if (preset) return structuredClone(preset.plan);
+  if (preset) {
+    if (requirement.trim() === preset.requirement.trim()) {
+      return structuredClone(preset.plan);
+    }
+    const customTitle = extractCustomTitle(requirement);
+    const customFeatures = extractCustomFeatures(requirement);
+    return {
+      ...structuredClone(preset.plan),
+      title: customTitle || preset.plan.title,
+      features: customFeatures.length >= 2 ? customFeatures : [...preset.plan.features],
+    };
+  }
 
   const title = extractCustomTitle(requirement);
   const features = extractCustomFeatures(requirement);
   const isTimer = /番茄|倒计时|计时|pomodoro|专注/i.test(requirement);
+  const isConverter = /换算|单位|converter/i.test(requirement);
 
   return {
     title,
@@ -130,7 +143,9 @@ export function buildPresetPlan(requirement: string): Plan {
     features,
     dataModel: isTimer
       ? ['Session { mode, secondsLeft, running, completedPomodoros, focusMinutes }', 'TodoItem { id, title, done, createdAt }']
-      : ['Item { id, title, note, done, createdAt }'],
+      : isConverter
+        ? ['Unit { type, key, label, ratioToBase }', 'ConversionState { type, amount, fromUnit, toUnit, result }']
+        : ['PlanSpec { title, summary, features, dataModel }'],
     constraints: [...GLOBAL_CONSTRAINTS],
   };
 }

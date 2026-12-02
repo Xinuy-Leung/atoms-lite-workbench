@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { buildHandoff, planHandoff, qaHandoff, runAgentStep } from '@/lib/agent';
-import { injectFault } from '@/lib/appTemplates';
+import { buildHandoff, planHandoff, qaHandoff, runAgentStep, type AgentStepProgress } from '@/lib/agent';
+import { injectFault, renderApp } from '@/lib/appTemplates';
 import { SCENARIOS, detectScenario } from '@/lib/presets';
 import {
   SANDBOX_CHANNEL,
@@ -184,9 +184,20 @@ interface RunState {
 
 export type Viewport = 'desktop' | 'mobile';
 
+export interface StepProgress {
+  step: StepType;
+  startedAt: number;
+  elapsedMs: number;
+  chars: number;
+  reasoningChars: number;
+  code: string;
+  message: string;
+}
+
 export function useWorkbench() {
   const [workspace, setWorkspace] = useState<Workspace>(loadWorkspace);
   const [busy, setBusy] = useState<StepType | null>(null);
+  const [stepProgress, setStepProgress] = useState<StepProgress | null>(null);
   const [autoRun, setAutoRun] = useState(true);
   const [run, setRun] = useState<{ runId: string; projectId: string; version: number } | null>(null);
   const [liveRenderMs, setLiveRenderMs] = useState<{ key: string; ms: number | null }>({ key: '', ms: null });
@@ -199,7 +210,51 @@ export function useWorkbench() {
   const updateBusy = useCallback((next: StepType | null) => {
     busyRef.current = next;
     setBusy(next);
+    if (!next) {
+      setStepProgress(null);
+      return;
+    }
+    const defaultMsg =
+      next === 'plan'
+        ? '正在生成结构化方案…'
+        : next === 'build'
+          ? '正在连接模型并流式构建…'
+          : '正在执行自愈修复…';
+    setStepProgress({
+      step: next,
+      startedAt: Date.now(),
+      elapsedMs: 0,
+      chars: 0,
+      reasoningChars: 0,
+      code: '',
+      message: defaultMsg,
+    });
   }, []);
+
+  useEffect(() => {
+    if (!busy) return;
+    const timer = window.setInterval(() => {
+      setStepProgress((cur) => (cur ? { ...cur, elapsedMs: Date.now() - cur.startedAt } : cur));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [busy]);
+
+  const makeProgressHandler = useCallback(
+    (step: StepType) => (p: AgentStepProgress) => {
+      setStepProgress((cur) => {
+        if (!cur || cur.step !== step) return cur;
+        return {
+          ...cur,
+          elapsedMs: Math.max(cur.elapsedMs, p.elapsedMs, Date.now() - cur.startedAt),
+          chars: p.chars > 0 ? p.chars : cur.chars,
+          reasoningChars: p.reasoningChars > 0 ? p.reasoningChars : cur.reasoningChars,
+          code: p.code ? p.code : cur.code,
+          message: p.message,
+        };
+      });
+    },
+    [],
+  );
 
   const cancelTokenRef = useRef(0);
   const healRunIdRef = useRef<string | null>(null);
@@ -423,11 +478,14 @@ export function useWorkbench() {
       updateBusy('fix');
       const startedAt = Date.now();
       try {
-        const res = await runAgentStep({
-          stepType: 'fix',
-          requirement: p.requirement,
-          context: { plan: p.plan, code: snap.code, errors: p.runtimeErrors, attempt, handoff: qaHandoff(p) },
-        });
+        const res = await runAgentStep(
+          {
+            stepType: 'fix',
+            requirement: p.requirement,
+            context: { plan: p.plan, code: snap.code, errors: p.runtimeErrors, attempt, handoff: qaHandoff(p) },
+          },
+          makeProgressHandler('fix'),
+        );
         if (cancelTokenRef.current !== token || wsRef.current.activeId !== targetProjectId) return;
         const latest = wsRef.current.projects.find((item) => item.id === targetProjectId);
         if (!latest || latest.activeVersion !== expectedVersion) return;
@@ -485,6 +543,107 @@ export function useWorkbench() {
     return () => window.clearTimeout(timer);
   }, [busy, executeFix, project.activeVersion, project.fixCount, project.id, project.qaStatus]);
 
+  const executeBuildWithRetry = useCallback(
+    async (targetProjectId: string, requirement: string, plan: Plan, token: number) => {
+      const maxAttempts = 2;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (attempt > 1) {
+          setStepProgress((cur) =>
+            cur && cur.step === 'build'
+              ? { ...cur, chars: 0, reasoningChars: 0, code: '', message: '首次构建未获可用源码，正在自动重试 (1/1)…' }
+              : cur,
+          );
+        }
+        const buildStart = Date.now();
+        try {
+          const resBuild = await runAgentStep(
+            {
+              stepType: 'build',
+              requirement,
+              context: { plan, handoff: buildHandoff(plan) },
+            },
+            makeProgressHandler('build'),
+          );
+          if (cancelTokenRef.current !== token || wsRef.current.activeId !== targetProjectId) return;
+          const latest = wsRef.current.projects.find((item) => item.id === targetProjectId);
+          if (!latest || !latest.planConfirmed) return;
+
+          if (!resBuild.fallback && resBuild.code) {
+            recordTrace(
+              targetProjectId,
+              makeTrace('build', 'Full-Stack Engineer · 单文件应用', buildStart, 'ok', resBuild.notes, resBuild.provider, {
+                tokens: resBuild.tokens,
+                fallback: false,
+              }),
+            );
+            pushSnapshot(
+              targetProjectId,
+              resBuild.code,
+              'build',
+              latest.snapshots.length ? '重新构建' : '初始构建',
+              {
+                fixCount: 0,
+                stageFallbacks: withStageFallback(latest.stageFallbacks, 'build', false, undefined, ['fix']),
+              },
+              true,
+            );
+            return;
+          }
+
+          if (attempt < maxAttempts) {
+            recordTrace(
+              targetProjectId,
+              makeTrace(
+                'build',
+                'Full-Stack Engineer · 首次构建降级（自动重试中）',
+                buildStart,
+                'error',
+                resBuild.notes,
+                resBuild.provider,
+                { tokens: resBuild.tokens, fallback: true },
+              ),
+            );
+            continue;
+          }
+
+          const finalNotes = `${resBuild.notes}（已自动重试 1 次）`;
+          patch(targetProjectId, (cur) => ({
+            stageFallbacks: withStageFallback(cur.stageFallbacks, 'build', true, finalNotes, ['fix']),
+            traces: [
+              ...cur.traces,
+              makeTrace('build', 'Full-Stack Engineer · 构建重试仍失败', buildStart, 'error', finalNotes, resBuild.provider, {
+                tokens: resBuild.tokens,
+                fallback: true,
+              }),
+            ],
+          }));
+          toast.warning('02 构建阶段重试后仍触发降级，已中止自动质检，可点击「重新构建」或「使用预设继续」');
+          return;
+        } catch (e) {
+          if (cancelTokenRef.current !== token) return;
+          if (attempt < maxAttempts) {
+            recordTrace(
+              targetProjectId,
+              makeTrace('build', 'Full-Stack Engineer · 首次构建异常（自动重试中）', buildStart, 'error', String(e), 'local-preset'),
+            );
+            continue;
+          }
+          const errNote = `构建异常（${String(e)}，已自动重试 1 次）`;
+          patch(targetProjectId, (cur) => ({
+            stageFallbacks: withStageFallback(cur.stageFallbacks, 'build', true, errNote, ['fix']),
+            traces: [
+              ...cur.traces,
+              makeTrace('build', 'Full-Stack Engineer · 构建重试仍异常', buildStart, 'error', errNote, 'local-preset'),
+            ],
+          }));
+          toast.error('02 应用生成失败，已中止自动质检');
+          return;
+        }
+      }
+    },
+    [makeProgressHandler, patch, pushSnapshot, recordTrace],
+  );
+
   const runPipeline = useCallback(
     async (targetProjectId = project.id, requirementOverride?: string) => {
       if (busyRef.current !== null) return;
@@ -503,28 +662,37 @@ export function useWorkbench() {
       let generatedPlan: Plan | null = null;
 
       try {
-        const resPlan = await runAgentStep({
-          stepType: 'plan',
-          requirement,
-          context: { handoff: planHandoff({ ...p, requirement }) },
-        });
+        const resPlan = await runAgentStep(
+          {
+            stepType: 'plan',
+            requirement,
+            context: { handoff: planHandoff({ ...p, requirement }) },
+          },
+          makeProgressHandler('plan'),
+        );
         if (cancelTokenRef.current !== token || wsRef.current.activeId !== targetProjectId) return;
         generatedPlan = resPlan.plan ?? null;
         if (!generatedPlan) {
           throw new Error('未生成有效结构化方案');
         }
+        const planFallbacked = Boolean(resPlan.fallback);
         patch(targetProjectId, (cur) => ({
           plan: generatedPlan,
-          planConfirmed: true,
+          planConfirmed: !planFallbacked,
           stageFallbacks: withStageFallback(cur.stageFallbacks, 'plan', resPlan.fallback, resPlan.notes, ['build', 'fix']),
           traces: [
             ...cur.traces,
-            makeTrace('plan', 'PM & Architect · 结构化方案', planStart, 'ok', resPlan.notes, resPlan.provider, {
+            makeTrace('plan', 'PM & Architect · 结构化方案', planStart, planFallbacked ? 'error' : 'ok', resPlan.notes, resPlan.provider, {
               tokens: resPlan.tokens,
               fallback: resPlan.fallback,
             }),
           ],
         }));
+        if (planFallbacked) {
+          toast.warning('01 方案阶段触发降级，已中止后续自动推进，请重试或微调后手动确认');
+          updateBusy(null);
+          return;
+        }
       } catch (e) {
         if (cancelTokenRef.current === token) {
           recordTrace(targetProjectId, makeTrace('plan', 'PM & Architect · 结构化方案', planStart, 'error', String(e), 'local-preset'));
@@ -535,47 +703,15 @@ export function useWorkbench() {
       }
 
       updateBusy('build');
-      const buildStart = Date.now();
       try {
-        const resBuild = await runAgentStep({
-          stepType: 'build',
-          requirement,
-          context: { plan: generatedPlan, handoff: buildHandoff(generatedPlan) },
-        });
-        if (cancelTokenRef.current !== token || wsRef.current.activeId !== targetProjectId) return;
-        const latest = wsRef.current.projects.find((item) => item.id === targetProjectId);
-        if (!latest || !latest.planConfirmed) return;
-
-        recordTrace(
-          targetProjectId,
-          makeTrace('build', 'Full-Stack Engineer · 单文件应用', buildStart, 'ok', resBuild.notes, resBuild.provider, {
-            tokens: resBuild.tokens,
-            fallback: resBuild.fallback,
-          }),
-        );
-        pushSnapshot(
-          targetProjectId,
-          resBuild.code ?? '',
-          'build',
-          latest.snapshots.length ? '重新构建' : '初始构建',
-          {
-            fixCount: 0,
-            stageFallbacks: withStageFallback(latest.stageFallbacks, 'build', resBuild.fallback, resBuild.notes, ['fix']),
-          },
-          true,
-        );
-      } catch (e) {
-        if (cancelTokenRef.current === token) {
-          recordTrace(targetProjectId, makeTrace('build', 'Full-Stack Engineer · 单文件应用', buildStart, 'error', String(e), 'local-preset'));
-          toast.error('应用生成失败');
-        }
+        await executeBuildWithRetry(targetProjectId, requirement, generatedPlan, token);
       } finally {
         if (cancelTokenRef.current === token) {
           updateBusy(null);
         }
       }
     },
-    [patch, project.id, pushSnapshot, recordTrace, updateBusy],
+    [executeBuildWithRetry, makeProgressHandler, patch, project.id, recordTrace, updateBusy],
   );
 
   const renderMs =
@@ -636,7 +772,14 @@ export function useWorkbench() {
       updateBusy('plan');
       const startedAt = Date.now();
       try {
-        const res = await runAgentStep({ stepType: 'plan', requirement: p.requirement, context: { handoff: planHandoff(p) } });
+        const res = await runAgentStep(
+          {
+            stepType: 'plan',
+            requirement: p.requirement,
+            context: { handoff: planHandoff(p) },
+          },
+          makeProgressHandler('plan'),
+        );
         if (cancelTokenRef.current !== token || wsRef.current.activeId !== p.id) return;
         patch(p.id, (cur) => ({
           plan: res.plan ?? null,
@@ -694,44 +837,38 @@ export function useWorkbench() {
       const token = ++cancelTokenRef.current;
       healRunIdRef.current = null;
       updateBusy('build');
-      const startedAt = Date.now();
       try {
-        const res = await runAgentStep({
-          stepType: 'build',
-          requirement: p.requirement,
-          context: { plan: p.plan, handoff: buildHandoff(p.plan) },
-        });
-        if (cancelTokenRef.current !== token || wsRef.current.activeId !== p.id) return;
-        const latest = findProject(p.id);
-        if (!latest || !latest.planConfirmed) return;
-        recordTrace(
-          p.id,
-          makeTrace('build', 'Full-Stack Engineer · 单文件应用', startedAt, 'ok', res.notes, res.provider, {
-            tokens: res.tokens,
-            fallback: res.fallback,
-          }),
-        );
-        pushSnapshot(
-          p.id,
-          res.code ?? '',
-          'build',
-          latest.snapshots.length ? '重新构建' : '初始构建',
-          {
-            fixCount: 0,
-            stageFallbacks: withStageFallback(latest.stageFallbacks, 'build', res.fallback, res.notes, ['fix']),
-          },
-          true,
-        );
-      } catch (e) {
-        if (cancelTokenRef.current === token) {
-          recordTrace(p.id, makeTrace('build', 'Full-Stack Engineer · 单文件应用', startedAt, 'error', String(e), 'local-preset'));
-          toast.error('应用生成失败');
-        }
+        await executeBuildWithRetry(p.id, p.requirement, p.plan, token);
       } finally {
         if (cancelTokenRef.current === token) {
           updateBusy(null);
         }
       }
+    },
+    useFallbackBuild() {
+      const p = project;
+      if (!p.planConfirmed || !p.plan || busyRef.current !== null) return;
+      const startedAt = Date.now();
+      const code = renderApp(p.plan);
+      const note = '已手动启用兜底预设骨架';
+      recordTrace(
+        p.id,
+        makeTrace('build', 'Full-Stack Engineer · 兜底预设骨架', startedAt, 'ok', note, 'local-preset', {
+          tokens: 0,
+          fallback: true,
+        }),
+      );
+      pushSnapshot(
+        p.id,
+        code,
+        'build',
+        '兜底模板',
+        {
+          fixCount: 0,
+          stageFallbacks: withStageFallback(p.stageFallbacks, 'build', true, note, ['fix']),
+        },
+        false,
+      );
     },
     async fix() {
       if (!activeSnapshot) return;
@@ -759,7 +896,7 @@ export function useWorkbench() {
     },
   };
 
-  return { workspace, project, activeSnapshot, busy, autoRun, run, renderMs, sandboxDoc, actions };
+  return { workspace, project, activeSnapshot, busy, stepProgress, autoRun, run, renderMs, sandboxDoc, actions };
 }
 
 export type Workbench = ReturnType<typeof useWorkbench>;

@@ -11,7 +11,7 @@ import { getSitemapLastmod } from './prerender/blog-sitemap.js';
 import { reactHmrGuard } from './plugins/react-hmr-guard';
 import { webSdkEntityUpdateGuard } from './plugins/web-sdk-entity-update-guard';
 import { overviewHtmlPlaceholders, pageMetadata } from './plugins/overview-metadata';
-import { handleAgentStep, normalizeStepRequest } from './api/_lib/agentStepCore';
+import { handleAgentStep, handleAgentStepStream, normalizeStepRequest } from './api/_lib/agentStepCore';
 
 process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'Atoms-Lite';
 process.env.VITE_APP_DESCRIPTION ??=
@@ -63,14 +63,37 @@ function agentStepDevProxy(mode: string): Plugin {
             return;
           }
           const env = loadEnv(mode, process.cwd(), '');
-          const result = await handleAgentStep(body, {
+          const mergedEnv = {
             ...process.env,
             ...env,
             LLM_API_KEY: env.LLM_API_KEY || process.env.LLM_API_KEY,
             LLM_BASE_URL: env.LLM_BASE_URL || process.env.LLM_BASE_URL,
             LLM_MODEL: env.LLM_MODEL || process.env.LLM_MODEL,
             LLM_TIMEOUT_MS: env.LLM_TIMEOUT_MS || process.env.LLM_TIMEOUT_MS,
-          });
+          };
+          const acceptHeader = req.headers.accept;
+          const accept = Array.isArray(acceptHeader) ? acceptHeader.join(',') : acceptHeader || '';
+          const bodyStream = Boolean(body && typeof body === 'object' && (body as Record<string, unknown>).stream === true);
+
+          if (bodyStream || accept.includes('text/event-stream')) {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            const reader = handleAgentStepStream(body, mergedEnv).getReader();
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                res.write(value);
+              }
+            } finally {
+              res.end();
+            }
+            return;
+          }
+
+          const result = await handleAgentStep(body, mergedEnv);
           res.statusCode = 200;
           res.end(JSON.stringify(result));
         } catch {

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleAgentStep, normalizeStepRequest } from '../_lib/agentStepCore';
+import { handleAgentStep, handleAgentStepStream, normalizeStepRequest } from '../_lib/agentStepCore';
 
 type VercelRequest = IncomingMessage & { body?: unknown };
 type VercelResponse = ServerResponse & {
@@ -63,6 +63,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   if (!normalizeStepRequest(body)) {
     sendJson(res, 400, { error: 'Invalid stepType or request body', fallback: true });
+    return;
+  }
+
+  const acceptHeader = req.headers?.accept;
+  const accept = Array.isArray(acceptHeader) ? acceptHeader.join(',') : acceptHeader || '';
+  const bodyStream = Boolean(body && typeof body === 'object' && (body as Record<string, unknown>).stream === true);
+
+  if (bodyStream || accept.includes('text/event-stream')) {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    const reader = handleAgentStepStream(body, process.env).getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(value);
+      }
+    } finally {
+      res.end();
+    }
     return;
   }
 

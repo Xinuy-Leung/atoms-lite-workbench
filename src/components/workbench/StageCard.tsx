@@ -19,11 +19,12 @@ interface StageCardProps {
   subtitle: string;
   status: StageStatus;
   fallbackReason?: string;
+  progress?: { elapsedMs: number; chars: number; message: string } | null;
   handoff: HandoffPacket;
   children: ReactNode;
 }
 
-export function StageCard({ index, role, subtitle, status, fallbackReason, handoff, children }: StageCardProps) {
+export function StageCard({ index, role, subtitle, status, fallbackReason, progress, handoff, children }: StageCardProps) {
   const [open, setOpen] = useState(false);
   const meta = STATUS_META[status];
   return (
@@ -45,6 +46,12 @@ export function StageCard({ index, role, subtitle, status, fallbackReason, hando
         </span>
       </header>
       <div className="px-4 pb-3 pt-3">
+        {status === 'running' && progress && (
+          <p className="mb-2.5 flex items-center justify-between gap-2 rounded border border-[#DAD6CE] bg-[#F4F2EE] px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-[#16181D]">
+            <span className="truncate">{progress.message}</span>
+            <span className="shrink-0 text-[#6B6860]">{(progress.elapsedMs / 1000).toFixed(1)}s</span>
+          </p>
+        )}
         {status === 'fallback' && fallbackReason && (
           <p className="mb-2.5 flex items-start gap-1.5 rounded border border-[#B7791F]/30 bg-[#B7791F]/[0.08] px-2.5 py-1.5 text-[11px] leading-snug text-[#B7791F]">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />

@@ -3,7 +3,15 @@ import { renderApp } from './appTemplates';
 import type { AgentStepRequest, AgentStepResult, HandoffPacket, Plan, Project } from './types';
 
 export const PROVIDER = 'local-preset';
-const CLIENT_TIMEOUT_MS = 80_000;
+const CLIENT_TIMEOUT_MS = 85_000;
+
+export interface AgentStepProgress {
+  chars: number;
+  reasoningChars: number;
+  elapsedMs: number;
+  code: string;
+  message: string;
+}
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -24,7 +32,7 @@ function guardScripts(code: string): string {
 }
 
 async function localFallback(req: AgentStepRequest, reason?: string, tokens = 0): Promise<AgentStepResult> {
-  await delay(300);
+  await delay(260);
 
   if (req.stepType === 'plan') {
     return {
@@ -43,7 +51,7 @@ async function localFallback(req: AgentStepRequest, reason?: string, tokens = 0)
       stepType: 'build',
       code: renderApp(plan),
       provider: PROVIDER,
-      notes: reason || '已生成单文件应用',
+      notes: reason || '已生成兜底应用骨架',
       tokens,
       fallback: true,
     };
@@ -65,7 +73,7 @@ async function localFallback(req: AgentStepRequest, reason?: string, tokens = 0)
     stepType: 'fix',
     code: renderApp(plan),
     provider: PROVIDER,
-    notes: reason || '深度修复：按锁定方案重建应用',
+    notes: reason || '深度修复：按锁定方案重建兜底骨架',
     tokens,
     fallback: true,
   };
@@ -78,27 +86,123 @@ function isValidProxyResult(stepType: AgentStepRequest['stepType'], data: Partia
   return typeof data.code === 'string' && data.code.trim().length > 0;
 }
 
+function classifyHttpError(status: number, rawBody: string): string {
+  const snippet = rawBody.replace(/\s+/g, ' ').trim().slice(0, 100);
+  if (status === 545) {
+    return `EdgeOne 边缘脚本中断（HTTP 545: ${snippet || 'Error return from script'}），已切换本地兜底`;
+  }
+  if (status === 504 || status === 524) {
+    return `边缘网关响应超时（HTTP ${status}），已切换本地兜底`;
+  }
+  if (status === 502 || status === 503) {
+    return `边缘网关连接异常（HTTP ${status}），已切换本地兜底`;
+  }
+  return `代理返回 HTTP ${status}${snippet ? `（${snippet}）` : ''}，已切换本地兜底`;
+}
+
+async function readSseStepResult(
+  body: ReadableStream<Uint8Array>,
+  onProgress?: (progress: AgentStepProgress) => void,
+): Promise<Partial<AgentStepResult> | null> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let streamedCode = '';
+  let finalResult: Partial<AgentStepResult> | null = null;
+
+  const handleEvent = (rawEvent: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of rawEvent.split('\n')) {
+      const line = rawLine.replace(/\r$/, '');
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    try {
+      const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+      if (eventName === 'status') {
+        onProgress?.({ chars: 0, reasoningChars: 0, elapsedMs: 0, code: streamedCode, message: '已连接模型服务，等待首包响应…' });
+      } else if (eventName === 'progress') {
+        const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
+        if (delta) streamedCode += delta;
+        const chars = typeof parsed.chars === 'number' ? parsed.chars : streamedCode.length;
+        const reasoningChars = typeof parsed.reasoningChars === 'number' ? parsed.reasoningChars : 0;
+        const elapsedMs = typeof parsed.elapsedMs === 'number' ? parsed.elapsedMs : 0;
+        const message =
+          chars > 0
+            ? `正在流式生成（已接收 ${chars} 字符）`
+            : reasoningChars > 0
+              ? `模型思考中（已接收 ${reasoningChars} 字符）…`
+              : '正在连接模型服务…';
+        onProgress?.({ chars, reasoningChars, elapsedMs, code: streamedCode, message });
+      } else if (eventName === 'result') {
+        finalResult = parsed as Partial<AgentStepResult>;
+      }
+    } catch {
+      // Ignore malformed SSE event payload.
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sep = buffer.indexOf('\n\n');
+    while (sep !== -1) {
+      const rawEvent = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      handleEvent(rawEvent);
+      sep = buffer.indexOf('\n\n');
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) handleEvent(buffer);
+  return finalResult;
+}
+
 /**
- * Executes one SOP step. Requests the same-origin `/api/agent/step` proxy with a hard timeout
- * and transparently falls back to deterministic local presets/templates when offline or unconfigured.
+ * Executes one SOP step. Requests the same-origin `/api/agent/step` proxy using SSE streaming
+ * (with JSON compatibility) and transparently falls back to local scaffolds on gateway/model errors.
  */
-export async function runAgentStep(req: AgentStepRequest): Promise<AgentStepResult> {
+export async function runAgentStep(
+  req: AgentStepRequest,
+  onProgress?: (progress: AgentStepProgress) => void,
+): Promise<AgentStepResult> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
 
   try {
+    onProgress?.({ chars: 0, reasoningChars: 0, elapsedMs: 0, code: '', message: '正在发起代理请求…' });
     const response = await fetch('/api/agent/step', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+      },
+      body: JSON.stringify({ ...req, stream: true }),
       signal: controller.signal,
     });
 
     if (!response.ok) {
-      return localFallback(req, `代理返回 HTTP ${response.status}，已切换本地预设引擎`);
+      const errBody = await response.text().catch(() => '');
+      return localFallback(req, classifyHttpError(response.status, errBody));
     }
 
-    const data = (await response.json()) as Partial<AgentStepResult>;
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    let data: Partial<AgentStepResult> | null = null;
+
+    if (contentType.includes('text/event-stream') && response.body) {
+      data = await readSseStepResult(response.body, onProgress);
+      if (!data) {
+        return localFallback(req, '流式连接意外中断（未收到完整结果），已切换本地兜底');
+      }
+    } else {
+      data = (await response.json()) as Partial<AgentStepResult>;
+    }
+
     const tokens = typeof data.tokens === 'number' && Number.isFinite(data.tokens) ? data.tokens : undefined;
 
     if (data.fallback) {
@@ -106,7 +210,7 @@ export async function runAgentStep(req: AgentStepRequest): Promise<AgentStepResu
     }
 
     if (!isValidProxyResult(req.stepType, data)) {
-      return localFallback(req, '代理返回格式不完整，已切换本地预设引擎');
+      return localFallback(req, '代理返回格式不完整，已切换本地兜底');
     }
 
     return {
@@ -120,7 +224,11 @@ export async function runAgentStep(req: AgentStepRequest): Promise<AgentStepResu
     };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
-    return localFallback(req, isAbort ? '代理请求超时，已切换本地预设引擎' : '代理不可达，已切换本地预设引擎');
+    const msg = err instanceof Error ? err.message : String(err);
+    return localFallback(
+      req,
+      isAbort ? `前端请求超时（>${CLIENT_TIMEOUT_MS}ms），已切换本地兜底` : `代理网络中断（${msg}），已切换本地兜底`,
+    );
   } finally {
     window.clearTimeout(timer);
   }

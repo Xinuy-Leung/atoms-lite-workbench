@@ -7,6 +7,7 @@ export interface AgentStepResponse extends AgentStepResult {
 }
 
 export type ServerEnv = Record<string, string | undefined>;
+export type AgentStepRequestPayload = AgentStepRequest & { stream?: boolean };
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_MODEL = 'gpt-4o-mini';
@@ -89,23 +90,100 @@ function logDiagnostic(info: {
 }
 
 function stripThinking(raw: string): string {
-  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const withoutClosed = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (/^<think>/i.test(withoutClosed)) {
+    const fenceIdx = withoutClosed.indexOf('```');
+    const braceIdx = withoutClosed.indexOf('{');
+    const cutIdx = fenceIdx !== -1 ? fenceIdx : braceIdx;
+    if (cutIdx > 0) return withoutClosed.slice(cutIdx).trim();
+  }
+  return withoutClosed;
+}
+
+function coerceStringItem(item: unknown): string {
+  if (typeof item === 'string') return item.trim();
+  if (item && typeof item === 'object' && !Array.isArray(item)) {
+    const obj = item as Record<string, unknown>;
+    const head = ['title', 'name', 'label', 'feature', 'entity']
+      .map((k) => (typeof obj[k] === 'string' ? (obj[k] as string).trim() : ''))
+      .find(Boolean);
+    const tail = ['description', 'desc', 'detail', 'summary', 'text']
+      .map((k) => (typeof obj[k] === 'string' ? (obj[k] as string).trim() : ''))
+      .find(Boolean);
+    if (head && tail) return `${head}：${tail}`;
+    if (head || tail) return head || tail || '';
+    return JSON.stringify(obj);
+  }
+  return '';
 }
 
 function toStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value
-    .map((item) => (typeof item === 'string' ? item.trim() : ''))
-    .filter(Boolean);
+  return value.map(coerceStringItem).filter(Boolean);
 }
 
-/** Tolerantly extracts and validates a Plan JSON object from raw LLM text. */
-export function extractPlan(raw: string, requirement: string): Plan | null {
-  const cleaned = stripThinking(raw);
-  const candidates: string[] = [cleaned];
+function extractBalancedJsonObjects(text: string): string[] {
+  const results: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
 
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch?.[1]) candidates.push(fenceMatch[1].trim());
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        results.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
+
+export type PlanExtractionResult =
+  | { plan: Plan }
+  | { plan: null; error: string; snippet: string };
+
+/** Tolerantly extracts and validates a Plan JSON object with diagnostic info on failure. */
+export function extractPlanDetailed(
+  raw: string,
+  requirement: string,
+  finishReason?: string,
+): PlanExtractionResult {
+  const cleaned = stripThinking(raw);
+  const candidates: string[] = [];
+
+  const fenceMatches = Array.from(cleaned.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi));
+  for (let i = fenceMatches.length - 1; i >= 0; i -= 1) {
+    const block = fenceMatches[i]?.[1]?.trim();
+    if (block) candidates.push(block);
+  }
+
+  const balanced = extractBalancedJsonObjects(cleaned);
+  for (let i = balanced.length - 1; i >= 0; i -= 1) {
+    candidates.push(balanced[i]);
+  }
+
+  candidates.push(cleaned);
 
   const firstBrace = cleaned.indexOf('{');
   const lastBrace = cleaned.lastIndexOf('}');
@@ -113,15 +191,33 @@ export function extractPlan(raw: string, requirement: string): Plan | null {
     candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
   }
 
+  let lastReason = '未找到 JSON 对象';
+
   for (const candidate of candidates) {
     if (!candidate) continue;
     try {
       const parsed = JSON.parse(candidate) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lastReason = 'JSON 根节点非对象';
+        continue;
+      }
 
-      const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+      const rawTitle =
+        typeof parsed.title === 'string'
+          ? parsed.title
+          : typeof parsed.name === 'string'
+            ? parsed.name
+            : '';
+      const title = rawTitle.trim();
       const features = toStringArray(parsed.features);
-      if (!title || features.length === 0) continue;
+      if (!title) {
+        lastReason = '缺少 title 字段';
+        continue;
+      }
+      if (features.length === 0) {
+        lastReason = 'features 列表为空';
+        continue;
+      }
 
       const summary =
         typeof parsed.summary === 'string' && parsed.summary.trim()
@@ -129,23 +225,33 @@ export function extractPlan(raw: string, requirement: string): Plan | null {
           : `${title} 结构化实现方案`;
       const rawScenario = typeof parsed.scenario === 'string' ? (parsed.scenario.trim() as ScenarioId) : 'custom';
       const scenario = VALID_SCENARIOS.has(rawScenario) ? rawScenario : detectScenario(requirement);
-      const dataModel = toStringArray(parsed.dataModel);
+      const dataModel = toStringArray(parsed.dataModel ?? parsed.data_model ?? parsed.models);
       const constraints = toStringArray(parsed.constraints);
 
       return {
-        title,
-        summary,
-        scenario,
-        features,
-        dataModel: dataModel.length > 0 ? dataModel : ['Item { id, title, status, createdAt }'],
-        constraints: constraints.length > 0 ? constraints : [...GLOBAL_CONSTRAINTS],
+        plan: {
+          title,
+          summary,
+          scenario,
+          features,
+          dataModel: dataModel.length > 0 ? dataModel : ['Item { id, title, status, createdAt }'],
+          constraints: constraints.length > 0 ? constraints : [...GLOBAL_CONSTRAINTS],
+        },
       };
-    } catch {
-      // Try next extraction candidate.
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : 'JSON.parse 失败';
     }
   }
 
-  return null;
+  const snippet = sanitizeErrorText(cleaned).slice(0, 80);
+  const meta = `${lastReason}${finishReason ? `, finish=${finishReason}` : ''}, len=${raw.length}`;
+  return { plan: null, error: meta, snippet };
+}
+
+/** Tolerantly extracts and validates a Plan JSON object from raw LLM text. */
+export function extractPlan(raw: string, requirement: string): Plan | null {
+  const res = extractPlanDetailed(raw, requirement);
+  return res.plan;
 }
 
 /** Tolerantly extracts a self-contained single-file HTML document and rejects external CDN references. */
@@ -193,7 +299,7 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
       {
         role: 'system',
         content: [
-          '你是资深 AI Native 产品架构师（PM & Architect）。请将用户需求转化为结构化 JSON 实施规格。',
+          '你是资深 AI Native 产品架构师（PM & Architect）。请直接输出最终结果，避免长篇思考过程，将用户需求转化为结构化 JSON 实施规格。',
           '只输出合法 JSON 对象，不要输出任何额外说明或 Markdown 以外的文字。',
           'JSON 必须严格包含以下字段：',
           '- title: string（简明中文应用标题）',
@@ -213,12 +319,12 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
 
   const plan = req.context?.plan ?? buildPresetPlan(req.requirement);
   const scaffoldRules = [
-    '输出约束（务必紧凑精炼、加快生成速度）：',
+    '输出约束（直接输出代码，避免冗长思考；紧凑精炼控制在 90~160 行）：',
     '1. 仅输出完整单文件 HTML5（<!DOCTYPE html> 至 </html>），禁止额外说明或代码注释。',
     '2. 语义结构 + viewport meta（390px 移动端可用）；全部 CSS 放单一 <style>（使用 :root 变量），全部 JS 放 <body> 底部单一 <script>。',
     '3. 严禁任何外部 CDN、外链脚本/样式/字体/图片、@import 或 <iframe>。',
     '4. 使用集中状态 + 容器事件委托，对动态文本做 HTML 转义；处理空状态、表单校验与边界值。',
-    '5. localStorage 读写必须 try/catch 包裹并在受限时降级内存对象。',
+    '5. localStorage 读写必须 try/catch 包裹并在受限时降级内存对象；禁止冗余示例数据或大段重复样式。',
   ].join('\n');
 
   if (req.stepType === 'build') {
@@ -229,7 +335,7 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
       },
       {
         role: 'user',
-        content: `需求：${req.requirement}\n方案：\n${JSON.stringify(plan)}${handoffBlock}`,
+        content: `需求：${req.requirement}\n锁定方案：\n${JSON.stringify(plan)}`,
       },
     ];
   }
@@ -259,7 +365,12 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
   ];
 }
 
-function buildFallbackResponse(req: AgentStepRequest, reason: string, startedAt: number): AgentStepResponse {
+function buildFallbackResponse(
+  req: AgentStepRequest,
+  reason: string,
+  startedAt: number,
+  tokens = 0,
+): AgentStepResponse {
   const durationMs = Math.max(1, Date.now() - startedAt);
   const requirement = typeof req.requirement === 'string' ? req.requirement : '';
 
@@ -269,7 +380,7 @@ function buildFallbackResponse(req: AgentStepRequest, reason: string, startedAt:
       plan: buildPresetPlan(requirement),
       provider: 'local-preset',
       notes: `${reason}，已降级生成结构化预设方案`,
-      tokens: 0,
+      tokens,
       fallback: true,
       durationMs,
     };
@@ -282,7 +393,7 @@ function buildFallbackResponse(req: AgentStepRequest, reason: string, startedAt:
       code: renderApp(plan),
       provider: 'local-preset',
       notes: `${reason}，已降级生成单文件应用模板`,
-      tokens: 0,
+      tokens,
       fallback: true,
       durationMs,
     };
@@ -295,7 +406,7 @@ function buildFallbackResponse(req: AgentStepRequest, reason: string, startedAt:
       code: guardScripts(req.context.code),
       provider: 'local-preset',
       notes: `${reason}，已降级执行定向脚本防护`,
-      tokens: 0,
+      tokens,
       fallback: true,
       durationMs,
     };
@@ -306,7 +417,7 @@ function buildFallbackResponse(req: AgentStepRequest, reason: string, startedAt:
     code: renderApp(plan),
     provider: 'local-preset',
     notes: `${reason}，已降级按锁定方案重建应用`,
-    tokens: 0,
+    tokens,
     fallback: true,
     durationMs,
   };
@@ -326,19 +437,66 @@ function extractTokens(payload: unknown): number | undefined {
   return sum > 0 ? sum : undefined;
 }
 
-function parseNonStreamJson(raw: string): { content: string; tokens?: number } {
+function resolveMaxTokens(rawMaxTokens?: string): number | undefined {
+  const parsed = rawMaxTokens ? Number(rawMaxTokens) : NaN;
+  if (Number.isFinite(parsed) && parsed >= 512 && parsed <= 65_536) {
+    return Math.round(parsed);
+  }
+  return undefined;
+}
+
+function extractTextField(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object') {
+          const obj = part as Record<string, unknown>;
+          if (typeof obj.text === 'string') return obj.text;
+          if (typeof obj.content === 'string') return obj.content;
+        }
+        return '';
+      })
+      .join('');
+  }
+  return '';
+}
+
+interface UpstreamReadResult {
+  content: string;
+  tokens?: number;
+  finishReason?: string;
+  reasoningChars: number;
+  chunkCount: number;
+  sample: string;
+}
+
+function parseNonStreamJson(raw: string): UpstreamReadResult {
   const data = JSON.parse(raw) as Record<string, unknown>;
   const choices = Array.isArray(data.choices) ? data.choices : [];
   const first = choices[0] as Record<string, unknown> | undefined;
   const message = first?.message as Record<string, unknown> | undefined;
-  const content = typeof message?.content === 'string' ? message.content : '';
-  return { content, tokens: extractTokens(data) };
+  const content = extractTextField(message?.content) || extractTextField(first?.text);
+  const reasoning = extractTextField(message?.reasoning_content) || extractTextField(message?.reasoning);
+  const finishReason = typeof first?.finish_reason === 'string' ? first.finish_reason : undefined;
+  return {
+    content,
+    tokens: extractTokens(data),
+    finishReason,
+    reasoningChars: reasoning.length,
+    chunkCount: 1,
+    sample: sanitizeErrorText(raw).slice(0, 80),
+  };
 }
 
 function consumeSseLine(
   line: string,
   parts: string[],
   onTokens: (t: number) => void,
+  onFinishReason: (r: string) => void,
+  onReasoning: (chars: number) => void,
+  onChunk: (rawPayload: string) => void,
 ): boolean {
   const trimmed = line.replace(/\r$/, '').trim();
   if (!trimmed || trimmed.startsWith(':')) return false;
@@ -348,6 +506,7 @@ function consumeSseLine(
   if (!payload) return false;
   if (payload === '[DONE]') return true;
 
+  onChunk(payload);
   try {
     const chunk = JSON.parse(payload) as Record<string, unknown>;
     const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
@@ -355,12 +514,19 @@ function consumeSseLine(
     const delta = first?.delta as Record<string, unknown> | undefined;
     const message = first?.message as Record<string, unknown> | undefined;
     const piece =
-      typeof delta?.content === 'string'
-        ? delta.content
-        : typeof message?.content === 'string'
-          ? message.content
-          : '';
+      extractTextField(delta?.content) ||
+      extractTextField(message?.content) ||
+      extractTextField(delta?.text) ||
+      extractTextField(first?.text);
     if (piece) parts.push(piece);
+    const reasoningPiece =
+      extractTextField(delta?.reasoning_content) ||
+      extractTextField(delta?.reasoning) ||
+      extractTextField(message?.reasoning_content);
+    if (reasoningPiece) onReasoning(reasoningPiece.length);
+    if (typeof first?.finish_reason === 'string' && first.finish_reason) {
+      onFinishReason(first.finish_reason);
+    }
     const chunkTokens = extractTokens(chunk);
     if (chunkTokens !== undefined) onTokens(chunkTokens);
   } catch {
@@ -369,19 +535,48 @@ function consumeSseLine(
   return false;
 }
 
-async function readUpstreamResponse(response: Response): Promise<{ content: string; tokens?: number }> {
+interface UpstreamDeltaEvent {
+  delta: string;
+  chars: number;
+  reasoningChars: number;
+}
+
+async function readUpstreamResponse(
+  response: Response,
+  onDelta?: (ev: UpstreamDeltaEvent) => void,
+): Promise<UpstreamReadResult> {
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   if (!response.body) {
-    return parseNonStreamJson(await response.text());
+    const parsed = parseNonStreamJson(await response.text());
+    if (parsed.content || parsed.reasoningChars > 0) {
+      onDelta?.({ delta: parsed.content, chars: parsed.content.length, reasoningChars: parsed.reasoningChars });
+    }
+    return parsed;
   }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const parts: string[] = [];
+  let charCount = 0;
+  let reasoningChars = 0;
+  let chunkCount = 0;
+  let sample = '';
   let buffer = '';
   let tokens: number | undefined;
+  let finishReason: string | undefined;
   let isSse = contentType.includes('text/event-stream');
   let doneSignal = false;
+
+  const flushDelta = (prevLen: number, prevReasoning: number) => {
+    if (parts.length > prevLen || reasoningChars > prevReasoning) {
+      let deltaText = '';
+      for (let i = prevLen; i < parts.length; i += 1) {
+        deltaText += parts[i];
+      }
+      charCount += deltaText.length;
+      onDelta?.({ delta: deltaText, chars: charCount, reasoningChars });
+    }
+  };
 
   while (true) {
     const { done, value } = await reader.read();
@@ -396,16 +591,31 @@ async function readUpstreamResponse(response: Response): Promise<{ content: stri
     }
 
     if (isSse) {
+      const prevLen = parts.length;
+      const prevReasoning = reasoningChars;
       let idx = buffer.indexOf('\n');
       while (idx !== -1) {
         const line = buffer.slice(0, idx);
         buffer = buffer.slice(idx + 1);
-        if (consumeSseLine(line, parts, (t) => { tokens = t; })) {
+        if (
+          consumeSseLine(
+            line,
+            parts,
+            (t) => { tokens = t; },
+            (r) => { finishReason = r; },
+            (rc) => { reasoningChars += rc; },
+            (rawPayload) => {
+              chunkCount += 1;
+              if (!sample) sample = sanitizeErrorText(rawPayload).slice(0, 80);
+            },
+          )
+        ) {
           doneSignal = true;
           break;
         }
         idx = buffer.indexOf('\n');
       }
+      flushDelta(prevLen, prevReasoning);
       if (doneSignal) {
         await reader.cancel().catch(() => undefined);
         break;
@@ -416,12 +626,29 @@ async function readUpstreamResponse(response: Response): Promise<{ content: stri
   buffer += decoder.decode();
   if (isSse) {
     if (!doneSignal && buffer.trim()) {
-      consumeSseLine(buffer, parts, (t) => { tokens = t; });
+      const prevLen = parts.length;
+      const prevReasoning = reasoningChars;
+      consumeSseLine(
+        buffer,
+        parts,
+        (t) => { tokens = t; },
+        (r) => { finishReason = r; },
+        (rc) => { reasoningChars += rc; },
+        (rawPayload) => {
+          chunkCount += 1;
+          if (!sample) sample = sanitizeErrorText(rawPayload).slice(0, 80);
+        },
+      );
+      flushDelta(prevLen, prevReasoning);
     }
-    return { content: parts.join(''), tokens };
+    return { content: parts.join(''), tokens, finishReason, reasoningChars, chunkCount, sample };
   }
 
-  return parseNonStreamJson(buffer);
+  const parsed = parseNonStreamJson(buffer);
+  if (parsed.content || parsed.reasoningChars > 0) {
+    onDelta?.({ delta: parsed.content, chars: parsed.content.length, reasoningChars: parsed.reasoningChars });
+  }
+  return parsed;
 }
 
 export function normalizeStepRequest(raw: unknown): AgentStepRequest | null {
@@ -439,12 +666,18 @@ export function normalizeStepRequest(raw: unknown): AgentStepRequest | null {
   };
 }
 
-/**
- * Stateless server-side handler for `/api/agent/step`.
- * Never throws uncaught exceptions: missing key, upstream timeout, network error,
- * or unusable LLM output all degrade cleanly with `fallback: true`.
- */
-export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): Promise<AgentStepResponse> {
+interface StepProgressEvent {
+  delta: string;
+  chars: number;
+  reasoningChars: number;
+  elapsedMs: number;
+}
+
+async function executeAgentStep(
+  rawBody: unknown,
+  customEnv?: ServerEnv,
+  onProgress?: (ev: StepProgressEvent) => void,
+): Promise<AgentStepResponse> {
   const startedAt = Date.now();
   const req = normalizeStepRequest(rawBody) ?? {
     stepType: 'plan',
@@ -468,23 +701,29 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
 
   const endpoint = resolveEndpoint(env.LLM_BASE_URL);
   const timeoutMs = resolveTimeoutMs(req.stepType, env.LLM_TIMEOUT_MS);
+  const configuredMaxTokens = resolveMaxTokens(env.LLM_MAX_TOKENS);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const requestPayload: Record<string, unknown> = {
+      model,
+      temperature: req.stepType === 'plan' ? 0.2 : 0.3,
+      stream: true,
+      messages: buildMessages(req),
+    };
+    if (configuredMaxTokens !== undefined) {
+      requestPayload.max_tokens = configuredMaxTokens;
+    }
+
     const fetchInit: EdgeOneFetchInit = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        temperature: req.stepType === 'plan' ? 0.2 : 0.3,
-        stream: true,
-        messages: buildMessages(req),
-      }),
+      body: JSON.stringify(requestPayload),
       signal: controller.signal,
       eo: {
         timeoutSetting: {
@@ -507,37 +746,60 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
       return buildFallbackResponse(req, `模型返回 HTTP ${response.status}（http_error）`, startedAt);
     }
 
-    const { content, tokens } = await readUpstreamResponse(response);
+    const { content, tokens, finishReason, reasoningChars, chunkCount, sample } = await readUpstreamResponse(
+      response,
+      (ev) => {
+        onProgress?.({ ...ev, elapsedMs: Math.max(1, Date.now() - startedAt) });
+      },
+    );
 
     if (!content.trim()) {
+      const diagSummary = [
+        'empty_content',
+        `finish=${finishReason || 'unknown'}`,
+        `chunks=${chunkCount}`,
+        `reasoning=${reasoningChars}字`,
+        `maxTokens=${configuredMaxTokens ?? 'auto'}`,
+      ].join(', ');
       logDiagnostic({
         stepType: req.stepType,
         model,
         durationMs: Math.max(1, Date.now() - startedAt),
         status: response.status,
         errorType: 'empty_content',
+        detail: `${diagSummary}${sample ? ` | sample=${sample}` : ''}`,
       });
-      return buildFallbackResponse(req, '模型返回为空（empty_content）', startedAt);
+      const prefix =
+        reasoningChars > 0 && finishReason === 'length'
+          ? '思考内容耗尽输出上限'
+          : '模型返回为空';
+      return buildFallbackResponse(req, `${prefix}（${diagSummary}）`, startedAt, tokens ?? 0);
     }
 
     const provider = `llm:${model}`;
     const durationMs = Math.max(1, Date.now() - startedAt);
 
     if (req.stepType === 'plan') {
-      const plan = extractPlan(content, req.requirement);
-      if (!plan) {
+      const extracted = extractPlanDetailed(content, req.requirement, finishReason);
+      if (!extracted.plan) {
         logDiagnostic({
           stepType: req.stepType,
           model,
           durationMs,
           status: response.status,
           errorType: 'invalid_plan_json',
+          detail: `${extracted.error} | snippet=${extracted.snippet}`,
         });
-        return buildFallbackResponse(req, '方案 JSON 解析失败（invalid_plan_json）', startedAt);
+        return buildFallbackResponse(
+          req,
+          `方案 JSON 解析失败（${extracted.error}${extracted.snippet ? ` | 片段: ${extracted.snippet}` : ''}）`,
+          startedAt,
+          tokens ?? 0,
+        );
       }
       return {
         stepType: 'plan',
-        plan,
+        plan: extracted.plan,
         provider,
         notes: `已通过 ${model} 生成结构化方案`,
         tokens,
@@ -548,14 +810,21 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
 
     const code = extractHtml(content);
     if (!code) {
+      const snippet = sanitizeErrorText(content).slice(0, 60);
       logDiagnostic({
         stepType: req.stepType,
         model,
         durationMs,
         status: response.status,
         errorType: 'invalid_html_output',
+        detail: `len=${content.length}${finishReason ? `, finish=${finishReason}` : ''} | snippet=${snippet}`,
       });
-      return buildFallbackResponse(req, 'HTML 结构校验失败（invalid_html_output）', startedAt);
+      return buildFallbackResponse(
+        req,
+        `HTML 结构校验失败（invalid_html_output, len=${content.length}${finishReason ? `, finish=${finishReason}` : ''}）`,
+        startedAt,
+        tokens ?? 0,
+      );
     }
 
     return {
@@ -585,4 +854,82 @@ export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): 
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Stateless server-side JSON handler for `/api/agent/step`.
+ * Never throws uncaught exceptions: missing key, upstream timeout, network error,
+ * or unusable LLM output all degrade cleanly with `fallback: true`.
+ */
+export async function handleAgentStep(rawBody: unknown, customEnv?: ServerEnv): Promise<AgentStepResponse> {
+  return executeAgentStep(rawBody, customEnv);
+}
+
+function encodeSseEvent(encoder: TextEncoder, event: string, data: unknown): Uint8Array {
+  return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+/**
+ * Creates a throttled SSE stream that keeps edge/gateway connections alive with periodic
+ * progress events and emits the final `AgentStepResponse` JSON payload under `event: result`.
+ */
+export function handleAgentStepStream(rawBody: unknown, customEnv?: ServerEnv): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  let lastProgressAt = 0;
+  let pendingDelta = '';
+  let latestChars = 0;
+  let latestReasoningChars = 0;
+  let latestElapsedMs = 0;
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const flushProgress = () => {
+        if (!pendingDelta && latestChars === 0 && latestReasoningChars === 0) return;
+        const payload = {
+          delta: pendingDelta,
+          chars: latestChars,
+          reasoningChars: latestReasoningChars,
+          elapsedMs: latestElapsedMs,
+        };
+        pendingDelta = '';
+        try {
+          controller.enqueue(encodeSseEvent(encoder, 'progress', payload));
+        } catch {
+          // Client already closed stream.
+        }
+      };
+
+      try {
+        controller.enqueue(encodeSseEvent(encoder, 'status', { phase: 'connecting' }));
+        const result = await executeAgentStep(rawBody, customEnv, (ev) => {
+          pendingDelta += ev.delta;
+          latestChars = ev.chars;
+          latestReasoningChars = ev.reasoningChars;
+          latestElapsedMs = ev.elapsedMs;
+          const now = Date.now();
+          if (now - lastProgressAt >= 350) {
+            lastProgressAt = now;
+            flushProgress();
+          }
+        });
+        flushProgress();
+        controller.enqueue(encodeSseEvent(encoder, 'result', result));
+      } catch (err) {
+        const req = normalizeStepRequest(rawBody) ?? { stepType: 'plan', requirement: '', context: {} };
+        const { summary } = formatErrorDetail(err);
+        const fallback = buildFallbackResponse(req, `代理流异常（${summary}）`, Date.now());
+        try {
+          controller.enqueue(encodeSseEvent(encoder, 'result', fallback));
+        } catch {
+          // Stream closed.
+        }
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+      }
+    },
+  });
 }

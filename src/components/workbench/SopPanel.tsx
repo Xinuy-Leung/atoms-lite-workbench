@@ -7,7 +7,7 @@ import { PlanEditor } from './PlanEditor';
 import { HandoffConnector, StageCard, type StageStatus } from './StageCard';
 
 export function SopPanel({ wb }: { wb: Workbench }) {
-  const { workspace, project, activeSnapshot, busy, autoRun, actions } = wb;
+  const { workspace, project, activeSnapshot, busy, stepProgress, autoRun, actions } = wb;
 
   const planFallback = project.stageFallbacks?.plan;
   const buildFallback = project.stageFallbacks?.build;
@@ -28,11 +28,11 @@ export function SopPanel({ wb }: { wb: Workbench }) {
       ? 'running'
       : !project.planConfirmed
         ? 'waiting'
-        : project.snapshots.length
-          ? buildFallback
-            ? 'fallback'
-            : 'done'
-          : 'ready';
+        : buildFallback
+          ? 'fallback'
+          : project.snapshots.length
+            ? 'done'
+            : 'ready';
   const qaStatus: StageStatus =
     busy === 'fix' || project.qaStatus === 'running'
       ? 'running'
@@ -150,6 +150,7 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           subtitle="生成结构化方案 · 可微调后确认锁定"
           status={pmStatus}
           fallbackReason={pmStatus === 'fallback' ? planFallback : undefined}
+          progress={busy === 'plan' ? stepProgress : null}
           handoff={planHandoff(project)}
         >
           {project.plan ? (
@@ -165,7 +166,8 @@ export function SopPanel({ wb }: { wb: Workbench }) {
             ) : (
               <>
                 <Btn variant={project.plan ? 'outline' : 'primary'} onClick={actions.generatePlan} disabled={busy !== null}>
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden /> {project.plan ? '重新生成' : '生成方案'}
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden />{' '}
+                  {pmStatus === 'fallback' ? '重试生成方案' : project.plan ? '重新生成' : '生成方案'}
                 </Btn>
                 {project.plan && (
                   <Btn onClick={actions.confirmPlan} disabled={busy !== null}>
@@ -185,6 +187,7 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           subtitle="生成可独立运行的单文件 HTML+CSS+JS 应用"
           status={engStatus}
           fallbackReason={engStatus === 'fallback' ? buildFallback : undefined}
+          progress={busy === 'build' ? stepProgress : null}
           handoff={buildHandoff(project.planConfirmed ? project.plan : null)}
         >
           {activeSnapshot ? (
@@ -196,9 +199,17 @@ export function SopPanel({ wb }: { wb: Workbench }) {
               {project.planConfirmed ? '方案已锁定，可以开始构建。' : '等待 PM 方案确认后解锁。'}
             </p>
           )}
-          <Btn className="mt-3" onClick={actions.build} disabled={!project.planConfirmed || busy !== null}>
-            <Hammer className="h-3.5 w-3.5" aria-hidden /> {project.snapshots.length ? '按方案重新构建' : '生成应用'}
-          </Btn>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Btn onClick={actions.build} disabled={!project.planConfirmed || busy !== null}>
+              <Hammer className="h-3.5 w-3.5" aria-hidden />{' '}
+              {buildFallback ? '重新构建' : project.snapshots.length ? '按方案重新构建' : '生成应用'}
+            </Btn>
+            {buildFallback && project.planConfirmed && (
+              <Btn variant="outline" onClick={actions.useFallbackBuild} disabled={busy !== null}>
+                使用预设继续
+              </Btn>
+            )}
+          </div>
         </StageCard>
 
         <HandoffConnector active={!!activeSnapshot} />
@@ -209,6 +220,7 @@ export function SopPanel({ wb }: { wb: Workbench }) {
           subtitle="确定性质量门禁 · 运行时监听 · 自愈修复"
           status={qaStatus}
           fallbackReason={qaStatus === 'fallback' ? fixFallback : undefined}
+          progress={busy === 'fix' ? stepProgress : null}
           handoff={qaHandoff(project)}
         >
           <ul className="space-y-1.5">

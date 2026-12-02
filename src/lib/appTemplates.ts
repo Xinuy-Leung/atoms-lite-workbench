@@ -178,25 +178,71 @@ renderTimer();renderStats();renderList();`;
   return shell(plan, '#d9480f', css, body, js);
 }
 
+function converterApp(plan: Plan): string {
+  const css = `.seg{display:inline-grid;grid-template-columns:1fr 1fr;border:1px solid #cfd4dc;border-radius:6px;overflow:hidden;margin-bottom:14px}
+.seg button{border:0;background:#fff;padding:7px 18px;cursor:pointer;font-size:13px}.seg button.on{background:var(--accent);color:#fff;font-weight:600}
+.grid{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:end;margin-bottom:12px}
+.result-box{background:#f8fafc;border:1px solid #e2e5ea;border-radius:8px;padding:14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.result-val{font-family:ui-monospace,Menlo,monospace;font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;color:#1d2433}
+.formula{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#5d6678;margin-top:4px}
+.err{color:#b23a2f;font-size:12px;min-height:18px;margin-top:6px}
+@media(max-width:640px){.grid{grid-template-columns:1fr}}`;
+  const body = `<div class="card"><div class="seg" role="group" aria-label="换算类别"><button type="button" data-kind="length" class="on">长度（mm/cm/m/km）</button><button type="button" data-kind="weight">重量（mg/g/kg/t）</button></div>
+<div class="grid"><div><label class="muted" style="display:block;font-size:12px;margin-bottom:4px" for="f-amt">输入数值</label><input id="f-amt" type="number" step="any" value="100" placeholder="输入数值"></div>
+<button class="btn ghost" id="b-swap" type="button" aria-label="交换单位">⇄</button>
+<div class="row"><div><label class="muted" style="display:block;font-size:12px;margin-bottom:4px" for="f-from">原单位</label><select id="f-from"></select></div>
+<div><label class="muted" style="display:block;font-size:12px;margin-bottom:4px" for="f-to">目标单位</label><select id="f-to"></select></div></div></div>
+<div class="result-box"><div><div class="result-val" id="res-val">1 m</div><div class="formula" id="res-formula">100 cm × 0.01 / 1 = 1 m</div></div>
+<div style="display:flex;gap:8px"><button class="btn ghost sm" id="b-copy" type="button">复制结果</button><button class="btn ghost sm" id="b-clear" type="button">一键清空</button></div></div>
+<div class="err" id="err" role="alert"></div></div>`;
+  const js = `var UNITS={length:[{k:"mm",n:"毫米 (mm)",r:0.001},{k:"cm",n:"厘米 (cm)",r:0.01},{k:"m",n:"米 (m)",r:1},{k:"km",n:"千米 (km)",r:1000}],weight:[{k:"mg",n:"毫克 (mg)",r:0.001},{k:"g",n:"克 (g)",r:1},{k:"kg",n:"千克 (kg)",r:1000},{k:"t",n:"吨 (t)",r:1000000}]};
+var kind="length",from="cm",to="m";
+function fmtNum(n){return Number(n.toFixed(6)).toString()}
+function fillSelects(){var list=UNITS[kind];var opts=list.map(function(u){return'<option value="'+u.k+'">'+u.n+"</option>"}).join("");$("f-from").innerHTML=opts;$("f-to").innerHTML=opts;$("f-from").value=from;$("f-to").value=to}
+function calc(){var raw=$("f-amt").value.trim();if(!raw){$("res-val").textContent="—";$("res-formula").textContent="请输入要换算的数值";$("err").textContent="";return}
+var num=Number(raw);if(!isFinite(num)){$("err").textContent="请输入有效数字";return}
+$("err").textContent="";var list=UNITS[kind];var u1=list.find(function(u){return u.k===from})||list[0];var u2=list.find(function(u){return u.k===to})||list[1];
+var val=num*u1.r/u2.r;var text=fmtNum(val)+" "+u2.k;$("res-val").textContent=text;$("res-formula").textContent=fmtNum(num)+" "+u1.k+" × "+u1.r+" / "+u2.r+" = "+text}
+document.querySelector(".seg").addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;kind=b.dataset.kind;from=kind==="length"?"cm":"g";to=kind==="length"?"m":"kg";document.querySelectorAll(".seg button").forEach(function(x){x.classList.toggle("on",x.dataset.kind===kind)});fillSelects();calc()});
+$("f-amt").addEventListener("input",calc);
+$("f-from").addEventListener("change",function(e){if(e.target.value===to)to=from;from=e.target.value;fillSelects();calc()});
+$("f-to").addEventListener("change",function(e){if(e.target.value===from)from=to;to=e.target.value;fillSelects();calc()});
+$("b-swap").addEventListener("click",function(){var t=from;from=to;to=t;fillSelects();calc()});
+$("b-clear").addEventListener("click",function(){$("f-amt").value="";kind="length";from="cm";to="m";document.querySelectorAll(".seg button").forEach(function(x){x.classList.toggle("on",x.dataset.kind==="length")});fillSelects();calc()});
+$("b-copy").addEventListener("click",function(){var txt=$("res-val").textContent;if(!txt||txt==="—")return;if(navigator.clipboard){navigator.clipboard.writeText(txt).then(function(){$("err").style.color="#1d6b45";$("err").textContent="已复制："+txt;setTimeout(function(){$("err").style.color="";$("err").textContent=""},1500)},function(){})}});
+fillSelects();calc();`;
+  return shell(plan, '#0f766e', css, body, js);
+}
+
 function custom(plan: Plan): string {
   const hint = `${plan.title} ${plan.summary} ${plan.features.join(' ')}`;
   if (/番茄|倒计时|计时|pomodoro|专注/i.test(hint)) {
     return pomodoroApp(plan);
   }
-  const css = `.item{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid #eef0f3}.item:last-child{border:0}
-.item input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-color:var(--accent)}.item .body{flex:1;min-width:0}.item.done strong{text-decoration:line-through;color:#8a92a3}`;
-  const body = `<div class="stats"><div class="stat"><b id="s-all">0</b><span>全部记录</span></div><div class="stat"><b id="s-done">0</b><span>已完成</span></div></div>
-<form id="form" class="card row" style="margin-bottom:14px"><input id="f-title" placeholder="标题" required maxlength="60"><input id="f-note" placeholder="备注（可选）" maxlength="80"><button class="btn" type="submit">添加</button></form>
-<div class="card"><input id="q" placeholder="搜索标题或备注" style="margin-bottom:6px"><div id="list"></div></div>`;
-  const js = `var KEY="atoms-lite-custom";var items=JSON.parse(store.get(KEY)||"null")||[{id:uid(),title:"第一条记录",note:"点击左侧勾选框标记完成",done:false,createdAt:Date.now()}];
-function save(){store.set(KEY,JSON.stringify(items))}
-function render(){var q=$("q").value.trim();var l=items.filter(function(i){return!q||(i.title+i.note).indexOf(q)>-1});$("s-all").textContent=items.length;$("s-done").textContent=items.filter(function(i){return i.done}).length;
-$("list").innerHTML=l.length?l.map(function(i){return'<div class="item'+(i.done?" done":"")+'"><input type="checkbox" data-toggle="'+i.id+'"'+(i.done?" checked":"")+' aria-label="标记完成"><div class="body"><strong>'+esc(i.title)+'</strong><div class="muted" style="font-size:12px">'+esc(i.note||"")+'</div></div><button class="btn ghost sm" data-del="'+i.id+'">删除</button></div>'}).join(""):'<div class="empty">暂无记录</div>'}
-$("form").addEventListener("submit",function(e){e.preventDefault();items.unshift({id:uid(),title:$("f-title").value.trim(),note:$("f-note").value.trim(),done:false,createdAt:Date.now()});save();e.target.reset();render()});
-$("q").addEventListener("input",render);
-$("list").addEventListener("click",function(e){var t=e.target;if(t.dataset.toggle){var it=items.find(function(x){return x.id===t.dataset.toggle});it.done=t.checked}else if(t.dataset.del){items=items.filter(function(x){return x.id!==t.dataset.del})}else return;save();render()});
-render();`;
-  return shell(plan, '#4f46e5', css, body, js);
+  if (/换算|单位|converter|长度|重量/i.test(hint)) {
+    return converterApp(plan);
+  }
+  const css = `.notice{background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:12px 14px;font-size:13px;margin-bottom:14px}
+.feat{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-bottom:1px solid #eef0f3}.feat:last-child{border:0}
+.feat input{width:16px;height:16px;min-height:0;margin-top:3px;accent-color:var(--accent)}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;background:#f8fafc;border:1px solid #e2e5ea;border-radius:6px;padding:10px;white-space:pre-wrap}`;
+  const featuresHtml = plan.features
+    .map((f, i) => `<label class="feat"><input type="checkbox" data-idx="${i}"><span>${escapeHtml(f)}</span></label>`)
+    .join('');
+  const modelsHtml = plan.dataModel.map((m) => `<div>• ${escapeHtml(m)}</div>`).join('');
+  const body = `<div class="notice"><strong>当前为方案兜底基础骨架：</strong>模型未在时限内完成完整生成，已按锁定规格展示核心结构与数据模型，可点击左侧「按方案重新构建」重试大模型生成。</div>
+<div class="card" style="margin-bottom:14px"><strong>功能验收清单（<span id="done-cnt">0</span>/${plan.features.length}）</strong><div id="feats" style="margin-top:6px">${featuresHtml}</div></div>
+<div class="card" style="margin-bottom:14px"><strong>锁定数据模型</strong><div class="mono" style="margin-top:8px">${modelsHtml}</div></div>
+<div class="card"><strong>沙箱调试笔记</strong><textarea id="note" rows="3" placeholder="记录需要微调的功能点或补充需求..." style="margin:8px 0"></textarea>
+<div style="display:flex;gap:8px"><button class="btn sm" id="b-save" type="button">保存笔记</button><button class="btn ghost sm" id="b-reset" type="button">清空</button><span id="msg" class="muted" style="font-size:12px;align-self:center"></span></div></div>`;
+  const js = `var KEY="atoms-lite-scaffold";
+$("note").value=store.get(KEY)||"";
+function updateCnt(){$("done-cnt").textContent=document.querySelectorAll("#feats input:checked").length}
+$("feats").addEventListener("change",updateCnt);
+$("b-save").addEventListener("click",function(){store.set(KEY,$("note").value);$("msg").textContent="已暂存";setTimeout(function(){$("msg").textContent=""},1200)});
+$("b-reset").addEventListener("click",function(){$("note").value="";store.set(KEY,"");document.querySelectorAll("#feats input").forEach(function(c){c.checked=false});updateCnt();$("msg").textContent="已重置"});
+updateCnt();`;
+  return shell(plan, '#475569', css, body, js);
 }
 
 export function renderApp(plan: Plan): string {
