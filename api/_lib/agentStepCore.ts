@@ -70,11 +70,29 @@ function sanitizeErrorText(raw: string): string {
     .slice(0, 80);
 }
 
+function extractCauseSummary(cause: unknown): string {
+  if (!cause) return '';
+  const nested =
+    typeof cause === 'object' && Array.isArray((cause as { errors?: unknown[] }).errors)
+      ? (cause as { errors: unknown[] }).errors[0] ?? cause
+      : cause;
+  if (typeof nested === 'object' && nested !== null) {
+    const rec = nested as { code?: unknown; message?: unknown };
+    const code = typeof rec.code === 'string' ? sanitizeErrorText(rec.code) : '';
+    const msg = typeof rec.message === 'string' ? sanitizeErrorText(rec.message) : '';
+    if (code && msg && !msg.includes(code)) return `${code}: ${msg}`;
+    return code || msg;
+  }
+  return sanitizeErrorText(String(nested));
+}
+
 function formatErrorDetail(err: unknown): { errorType: string; summary: string } {
   const isAbort = err instanceof Error && err.name === 'AbortError';
   const errorType = isAbort ? 'timeout' : err instanceof Error && err.name ? err.name : 'unknown_error';
   const msg = err instanceof Error ? sanitizeErrorText(err.message) : sanitizeErrorText(String(err));
-  const summary = msg && msg !== errorType ? `${errorType}: ${msg}` : errorType;
+  const causeText = err instanceof Error ? extractCauseSummary((err as Error & { cause?: unknown }).cause) : '';
+  const base = msg && msg !== errorType ? `${errorType}: ${msg}` : errorType;
+  const summary = causeText && !base.includes(causeText) ? `${base} (${causeText})`.slice(0, 140) : base;
   return { errorType, summary };
 }
 

@@ -199,13 +199,25 @@ export function useWorkbench() {
   const [workspace, setWorkspace] = useState<Workspace>(loadWorkspace);
   const [busy, setBusy] = useState<StepType | null>(null);
   const [stepProgress, setStepProgress] = useState<StepProgress | null>(null);
-  const [autoRun, setAutoRun] = useState(true);
+  const [autoRun, setAutoRunState] = useState(true);
+  const autoRunRef = useRef(autoRun);
+  const setAutoRun = useCallback((next: boolean) => {
+    autoRunRef.current = next;
+    setAutoRunState(next);
+  }, []);
   const [run, setRun] = useState<{ runId: string; projectId: string; version: number } | null>(null);
   const [liveRenderMs, setLiveRenderMs] = useState<{ key: string; ms: number | null }>({ key: '', ms: null });
 
   const runRef = useRef<RunState | null>(null);
   const wsRef = useRef(workspace);
   wsRef.current = workspace;
+
+  const commitWorkspace = useCallback((updater: (ws: Workspace) => Workspace): Workspace => {
+    const next = updater(wsRef.current);
+    wsRef.current = next;
+    setWorkspace(next);
+    return next;
+  }, []);
 
   const busyRef = useRef(busy);
   const updateBusy = useCallback((next: StepType | null) => {
@@ -307,12 +319,15 @@ export function useWorkbench() {
   const project = workspace.projects.find((p) => p.id === workspace.activeId) ?? workspace.projects[0];
   const activeSnapshot = project.snapshots.find((s) => s.version === project.activeVersion) ?? null;
 
-  const patch = useCallback((id: string, fn: (p: Project) => Partial<Project>) => {
-    setWorkspace((ws) => ({
-      ...ws,
-      projects: ws.projects.map((p) => (p.id === id ? { ...p, ...fn(p), updatedAt: Date.now() } : p)),
-    }));
-  }, []);
+  const patch = useCallback(
+    (id: string, fn: (p: Project) => Partial<Project>) => {
+      commitWorkspace((ws) => ({
+        ...ws,
+        projects: ws.projects.map((p) => (p.id === id ? { ...p, ...fn(p), updatedAt: Date.now() } : p)),
+      }));
+    },
+    [commitWorkspace],
+  );
 
   const findProject = (id: string) => wsRef.current.projects.find((p) => p.id === id);
 
@@ -722,56 +737,13 @@ export function useWorkbench() {
     [executeBuildWithRetry, makeProgressHandler, patch, project.id, recordTrace, updateBusy],
   );
 
-  const renderMs =
-    liveRenderMs.key === activeKey && liveRenderMs.ms !== null
-      ? liveRenderMs.ms
-      : extractPersistedRenderMs(project);
-
-  const actions = {
-    setAutoRun,
-    createProject() {
-      cancelTokenRef.current += 1;
-      healRunIdRef.current = null;
-      updateBusy(null);
-      const p = createProject(wsRef.current.projects.length + 1);
-      setWorkspace((ws) => ({ projects: [p, ...ws.projects], activeId: p.id }));
-    },
-    switchProject(id: string) {
-      if (id === project.id) return;
-      cancelTokenRef.current += 1;
-      healRunIdRef.current = null;
-      updateBusy(null);
-      setWorkspace((ws) => ({ ...ws, activeId: id }));
-    },
-    renameProject(name: string) {
-      patch(project.id, () => ({ name }));
-    },
-    setRequirement(requirement: string) {
-      patch(project.id, () => ({ requirement, scenario: detectScenario(requirement) }));
-    },
-    applyPreset(presetId: string) {
-      const preset = SCENARIOS.find((s) => s.id === presetId);
-      if (!preset) return;
-      cancelTokenRef.current += 1;
-      healRunIdRef.current = null;
-      updateBusy(null);
-      patch(project.id, (p) => ({
-        requirement: preset.requirement,
-        scenario: preset.id,
-        planConfirmed: false,
-        stageFallbacks: {},
-        name: p.name.startsWith('未命名项目') || SCENARIOS.some((s) => s.name === p.name) ? preset.name : p.name,
-      }));
-      if (autoRun) {
-        void runPipeline(project.id, preset.requirement);
-      }
-    },
-    runPipeline() {
-      return runPipeline(project.id);
-    },
-    async generatePlan() {
-      const p = project;
-      if (!p.requirement.trim()) {
+  const runPlanStep = useCallback(
+    async (targetProjectId = project.id, requirementOverride?: string) => {
+      if (busyRef.current !== null) return;
+      const p = wsRef.current.projects.find((item) => item.id === targetProjectId);
+      if (!p) return;
+      const requirement = (requirementOverride ?? p.requirement).trim();
+      if (!requirement) {
         toast.error('请先填写需求或选择一个预设场景');
         return;
       }
@@ -783,8 +755,8 @@ export function useWorkbench() {
         const res = await runAgentStep(
           {
             stepType: 'plan',
-            requirement: p.requirement,
-            context: { handoff: planHandoff(p) },
+            requirement,
+            context: { handoff: planHandoff({ ...p, requirement }) },
           },
           makeProgressHandler('plan'),
         );
@@ -796,7 +768,7 @@ export function useWorkbench() {
         }));
         recordTrace(
           p.id,
-          makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'ok', res.notes, res.provider, {
+          makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, res.fallback ? 'error' : 'ok', res.notes, res.provider, {
             tokens: res.tokens,
             fallback: res.fallback,
           }),
@@ -811,6 +783,198 @@ export function useWorkbench() {
           updateBusy(null);
         }
       }
+    },
+    [makeProgressHandler, patch, project.id, recordTrace, updateBusy],
+  );
+
+  const renderMs =
+    liveRenderMs.key === activeKey && liveRenderMs.ms !== null
+      ? liveRenderMs.ms
+      : extractPersistedRenderMs(project);
+
+  const actions = {
+    setAutoRun,
+    createProject() {
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
+      const p = createProject(wsRef.current.projects.length + 1);
+      commitWorkspace((ws) => ({ projects: [p, ...ws.projects], activeId: p.id }));
+      return p.id;
+    },
+    switchProject(id: string) {
+      if (id === project.id) return;
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
+      commitWorkspace((ws) => ({ ...ws, activeId: id }));
+    },
+    deleteProject(id: string) {
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
+      commitWorkspace((ws) => {
+        const remaining = ws.projects.filter((p) => p.id !== id);
+        if (remaining.length === 0) {
+          const fresh = createProject(1);
+          return { projects: [fresh], activeId: fresh.id };
+        }
+        const nextActiveId = ws.activeId === id ? remaining[0].id : ws.activeId;
+        return { projects: remaining, activeId: nextActiveId };
+      });
+    },
+    renameProject(name: string) {
+      patch(project.id, () => ({ name }));
+    },
+    setRequirement(requirement: string) {
+      patch(project.id, () => ({ requirement, scenario: detectScenario(requirement) }));
+    },
+    applyPreset(presetId: string, options?: { mode?: 'build' | 'plan' | 'none'; createNew?: boolean }) {
+      const preset = SCENARIOS.find((s) => s.id === presetId);
+      if (!preset) return;
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
+
+      let targetId = wsRef.current.activeId;
+      if (options?.createNew) {
+        const fresh = createProject(wsRef.current.projects.length + 1);
+        targetId = fresh.id;
+        commitWorkspace((ws) => ({
+          projects: [
+            {
+              ...fresh,
+              name: preset.name,
+              requirement: preset.requirement,
+              scenario: preset.id,
+            },
+            ...ws.projects,
+          ],
+          activeId: fresh.id,
+        }));
+      } else {
+        patch(targetId, (p) => ({
+          requirement: preset.requirement,
+          scenario: preset.id,
+          plan: null,
+          planConfirmed: false,
+          stageFallbacks: {},
+          name: p.name.startsWith('未命名项目') || SCENARIOS.some((s) => s.name === p.name) ? preset.name : p.name,
+        }));
+      }
+
+      const mode = options?.mode ?? (autoRunRef.current ? 'build' : 'plan');
+      if (mode === 'build') {
+        void runPipeline(targetId, preset.requirement);
+      } else if (mode === 'plan') {
+        void runPlanStep(targetId, preset.requirement);
+      }
+    },
+    clonePresetSample(presetId = 'ledger') {
+      const preset = SCENARIOS.find((s) => s.id === presetId);
+      if (!preset) return;
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
+
+      const now = Date.now();
+      const clonedPlan: Plan = {
+        ...preset.plan,
+        features: [...preset.plan.features],
+        dataModel: [...preset.plan.dataModel],
+        constraints: [...preset.plan.constraints],
+      };
+      const code = renderApp(clonedPlan);
+      const snap: Snapshot = { version: 1, label: 'v1 示例克隆', code, createdAt: now, source: 'build' };
+      const clonedTraces: TraceEntry[] = [
+        makeTrace('plan', 'PM & Architect · 克隆预设方案', now, 'ok', '已克隆预置结构化方案并锁定', 'local-preset', {
+          durationMs: 1,
+          fallback: false,
+        }),
+        makeTrace(
+          'build',
+          'Full-Stack Engineer · 秒开成品示例',
+          now,
+          'ok',
+          '已秒开预置单文件应用，可直接交互预览或用 Follow-up 微调',
+          'local-preset',
+          { durationMs: 1, fallback: false },
+        ),
+      ];
+
+      const cur = wsRef.current.projects.find((p) => p.id === wsRef.current.activeId);
+      const reuseBlank =
+        cur && !cur.requirement.trim() && !cur.plan && cur.snapshots.length === 0 && cur.traces.length === 0;
+      const base = reuseBlank ? cur : createProject(wsRef.current.projects.length + 1);
+      const populated: Project = {
+        ...base,
+        name: preset.name,
+        requirement: preset.requirement,
+        scenario: preset.id,
+        plan: clonedPlan,
+        planConfirmed: true,
+        snapshots: [snap],
+        activeVersion: 1,
+        fixCount: 0,
+        runtimeErrors: [],
+        assertions: pendingAssertions(),
+        qaStatus: 'idle',
+        stageFallbacks: {},
+        traces: clonedTraces,
+        updatedAt: now,
+      };
+
+      commitWorkspace((ws) => ({
+        projects: reuseBlank
+          ? ws.projects.map((p) => (p.id === base.id ? populated : p))
+          : [populated, ...ws.projects],
+        activeId: base.id,
+      }));
+      launch(base.id, 1, true, false);
+    },
+    startFromPrompt(text: string, mode: 'build' | 'plan') {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      cancelTokenRef.current += 1;
+      healRunIdRef.current = null;
+      updateBusy(null);
+      setAutoRun(mode === 'build');
+
+      const cur = wsRef.current.projects.find((p) => p.id === wsRef.current.activeId);
+      const reuseBlank =
+        cur && !cur.requirement.trim() && !cur.plan && cur.snapshots.length === 0 && cur.traces.length === 0;
+      const base = reuseBlank ? cur : createProject(wsRef.current.projects.length + 1);
+      const scenario = detectScenario(cleaned);
+
+      commitWorkspace((ws) => {
+        const nextProject: Project = {
+          ...base,
+          requirement: cleaned,
+          scenario,
+          plan: null,
+          planConfirmed: false,
+          stageFallbacks: {},
+          updatedAt: Date.now(),
+        };
+        return {
+          projects: reuseBlank
+            ? ws.projects.map((p) => (p.id === base.id ? nextProject : p))
+            : [nextProject, ...ws.projects],
+          activeId: base.id,
+        };
+      });
+
+      if (mode === 'build') {
+        void runPipeline(base.id, cleaned);
+      } else {
+        void runPlanStep(base.id, cleaned);
+      }
+    },
+    runPipeline() {
+      return runPipeline(project.id);
+    },
+    generatePlan() {
+      return runPlanStep(project.id);
     },
     updatePlan(plan: Plan) {
       patch(project.id, () => ({ plan }));

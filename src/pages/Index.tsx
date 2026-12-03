@@ -1,28 +1,134 @@
+import { useCallback, useEffect, useState } from 'react';
 import { useWorkbench } from '@/hooks/useWorkbench';
-import { SopPanel } from '@/components/workbench/SopPanel';
+import type { Viewport } from '@/hooks/useWorkbench';
+import type { Snapshot } from '@/lib/types';
+import { HistoryDrawer } from '@/components/workbench/HistoryDrawer';
+import { HomePage } from '@/components/workbench/HomePage';
 import { SandboxPanel } from '@/components/workbench/SandboxPanel';
+import { SopPanel } from '@/components/workbench/SopPanel';
+import { TopBar, type MobilePane, type WorkspaceTab } from '@/components/workbench/TopBar';
+
+const UI_VIEW_KEY = 'atoms-lite:ui-view:v1';
+
+function loadInitialView(hasWorkInActiveProject: boolean): 'home' | 'workspace' {
+  try {
+    const saved = sessionStorage.getItem(UI_VIEW_KEY);
+    if (saved === 'workspace' || saved === 'home') return saved;
+  } catch {
+    // Ignore storage access errors.
+  }
+  return hasWorkInActiveProject ? 'workspace' : 'home';
+}
+
+function downloadSnapshotHtml(projectName: string, snap: Snapshot) {
+  const blob = new Blob([snap.code], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${projectName.replace(/[\\/:*?"<>|\s]+/g, '-') || 'atoms-lite-app'}-v${snap.version}.html`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 export default function Index() {
   const wb = useWorkbench();
+  const hasWork = Boolean(wb.project.snapshots.length > 0 || wb.project.plan || wb.project.traces.length > 0);
+  const [viewMode, setViewMode] = useState<'home' | 'workspace'>(() => loadInitialView(hasWork));
+  const [tab, setTab] = useState<WorkspaceTab>('preview');
+  const [viewport, setViewport] = useState<Viewport>('desktop');
+  const [followMode, setFollowMode] = useState(true);
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [mobilePane, setMobilePane] = useState<MobilePane>('sop');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [waitingSec, setWaitingSec] = useState(0);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(UI_VIEW_KEY, viewMode);
+    } catch {
+      // Ignore storage access errors.
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    if (!wb.busy) {
+      setWaitingSec(0);
+      return;
+    }
+    const started = Date.now();
+    setWaitingSec(0);
+    const id = window.setInterval(() => {
+      setWaitingSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [wb.busy]);
+
+  const enterWorkspace = useCallback(() => setViewMode('workspace'), []);
+  const goHome = useCallback(() => {
+    setHistoryOpen(false);
+    setViewMode('home');
+  }, []);
+
+  if (viewMode === 'home') {
+    return <HomePage wb={wb} onEnterWorkspace={enterWorkspace} />;
+  }
+
   return (
-    <div className="flex min-h-screen flex-col lg:h-screen">
-      <header className="flex h-11 shrink-0 items-center justify-between bg-[#16181D] px-4 text-[#F4F2EE]">
-        <div className="flex items-baseline gap-3">
-          <span className="text-[15px] font-semibold tracking-tight">Atoms-Lite</span>
-          <span className="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-[#F4F2EE]/60 sm:inline">
-            AI Native App Workbench
-          </span>
-        </div>
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#F4F2EE]/60">PM → ENG → QA</span>
-      </header>
-      <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <aside className="shrink-0 border-[#DAD6CE] bg-[#FAF9F6] lg:w-[440px] lg:overflow-y-auto lg:border-r">
-          <SopPanel wb={wb} />
-        </aside>
-        <section className="min-w-0 flex-1 border-t border-[#DAD6CE] lg:border-t-0">
-          <SandboxPanel wb={wb} />
+    <div className="flex h-screen min-h-screen flex-col bg-[#09090B] text-zinc-100">
+      <TopBar
+        wb={wb}
+        activeTab={tab}
+        onTabChange={setTab}
+        viewport={viewport}
+        onViewportChange={setViewport}
+        followMode={followMode}
+        onToggleFollow={() => setFollowMode((v) => !v)}
+        leftCollapsed={leftCollapsed}
+        onToggleLeft={() => setLeftCollapsed((v) => !v)}
+        mobilePane={mobilePane}
+        onMobilePaneChange={setMobilePane}
+        onOpenHistory={() => setHistoryOpen(true)}
+        onGoHome={goHome}
+        onDownload={() => wb.activeSnapshot && downloadSnapshotHtml(wb.project.name, wb.activeSnapshot)}
+      />
+
+      <main className="flex min-h-0 flex-1 overflow-hidden">
+        {!leftCollapsed && (
+          <aside
+            className={`${
+              mobilePane === 'sop' ? 'flex w-full' : 'hidden'
+            } min-h-0 shrink-0 flex-col border-r border-zinc-800/80 md:flex md:w-[400px] lg:w-[430px]`}
+          >
+            <SopPanel wb={wb} waitingSec={waitingSec} />
+          </aside>
+        )}
+
+        <section
+          className={`${
+            mobilePane === 'sandbox' ? 'flex' : 'hidden'
+          } min-w-0 flex-1 flex-col md:flex`}
+        >
+          <SandboxPanel
+            wb={wb}
+            tab={tab}
+            onTabChange={setTab}
+            viewport={viewport}
+            followMode={followMode}
+            waitingSec={waitingSec}
+            onOpenHistory={() => setHistoryOpen(true)}
+          />
         </section>
       </main>
+
+      <HistoryDrawer
+        open={historyOpen}
+        snapshots={wb.project.snapshots}
+        activeVersion={wb.project.activeVersion}
+        busy={wb.busy !== null}
+        onSelectVersion={wb.actions.selectVersion}
+        onDownloadSnapshot={(snap) => downloadSnapshotHtml(wb.project.name, snap)}
+        onClose={() => setHistoryOpen(false)}
+      />
     </div>
   );
 }

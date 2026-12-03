@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint --quiet ./src",
+    "check:docs": "node scripts/check-docs.mjs",
+    "verify": "tsc --noEmit && tsc -p tsconfig.app.json --noEmit && eslint --quiet ./src && vite build && node scripts/check-docs.mjs",
     "preview": "vite preview",
     "postinstall": "echo 'Dependencies installed successfully'"
   },

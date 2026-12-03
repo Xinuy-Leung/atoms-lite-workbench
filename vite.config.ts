@@ -122,7 +122,7 @@ export default defineConfig(({ command, mode }) => {
       atoms(),
       ensureBuildOutDir(),
       Sitemap({
-        hostname: process.env.SITE_URL || 'https://atoms-lite-workbench.edgeone.app',
+        hostname: process.env.SITE_URL || 'https://atoms.yueheng.online',
         lastmod: getSitemapLastmod(),
         readable: true,
         generateRobotsTxt: true,
