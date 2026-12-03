@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   Bot,
   CheckCircle2,
   ChevronDown,
@@ -47,11 +48,11 @@ interface SopPanelProps {
 }
 
 const TURN_STATUS_META: Record<IterationTurn['status'], { label: string; cls: string }> = {
-  running: { label: '执行中', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/40' },
-  waiting_plan: { label: '待审批', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/40' },
-  done: { label: '已完成', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' },
-  fallback: { label: '已降级', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40' },
-  error: { label: '异常', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
+  running: { label: '执行中', cls: 'bg-[#4F6BF6]/20 text-[#9DB0FF] border-[#4F6BF6]/30' },
+  waiting_plan: { label: '待审批', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/25' },
+  done: { label: '已完成', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25' },
+  fallback: { label: '已降级', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/25' },
+  error: { label: '异常', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/25' },
 };
 
 export function SopPanel({
@@ -65,6 +66,9 @@ export function SopPanel({
   const { workspace, project, activeSnapshot, busy, stepProgress, autoRun, actions } = wb;
   const [draft, setDraft] = useState('');
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const followUpScrollRef = useRef<HTMLDivElement | null>(null);
   const flowEndRef = useRef<HTMLDivElement | null>(null);
 
   const turns = useMemo(() => project.turns ?? [], [project.turns]);
@@ -74,12 +78,20 @@ export function SopPanel({
   useEffect(() => {
     setDraft('');
     setExpandedSteps({});
+    setShowScrollBottom(false);
   }, [project.id]);
 
   useEffect(() => {
     if (turnCount <= 1) return;
     flowEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [turnCount, latestTurnId]);
+
+  const handleTimelineScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(gap > 120);
+  };
 
   const planFallback = project.stageFallbacks?.plan;
   const buildFallback = project.stageFallbacks?.build;
@@ -211,17 +223,17 @@ export function SopPanel({
 
   const renderUserBubble = (t: IterationTurn) => (
     <div className="flex justify-end">
-      <div className="max-w-[90%] rounded-2xl rounded-tr-sm border border-blue-500/35 bg-blue-600/15 px-3 py-2.5 text-left">
-        <div className="flex flex-wrap items-center justify-end gap-1.5 font-mono text-[10px] text-blue-200/80">
+      <div className="max-w-[90%] rounded-2xl rounded-tr-md border border-white/[0.08] bg-[#232635] px-3.5 py-2.5 text-left">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 text-[11px] text-zinc-400">
           <span>
             第 {t.index} 轮 · {t.baseVersion ? `基于 v${t.baseVersion} 微调` : '初始需求'}
           </span>
-          <span className="rounded border border-blue-500/35 bg-blue-500/15 px-1.5 py-0.5 text-[9px] uppercase text-blue-200">
-            {t.mode === 'plan' ? 'Plan' : 'Build'}
+          <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-zinc-200">
+            {t.mode === 'plan' ? '计划' : '构建'}
           </span>
-          <span className="text-zinc-400">{new Date(t.createdAt).toLocaleTimeString()}</span>
+          <span className="font-mono text-[10px] text-zinc-500">{new Date(t.createdAt).toLocaleTimeString()}</span>
         </div>
-        <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-100">{t.prompt}</p>
+        <p className="mt-1 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-zinc-100">{t.prompt}</p>
       </div>
     </div>
   );
@@ -230,7 +242,7 @@ export function SopPanel({
     if (!snap) {
       if (trimmedVersions.length > 0) {
         return (
-          <div className="rounded-xl border border-zinc-800/80 bg-[#0E1015] px-3 py-2 font-mono text-[11px] text-zinc-500">
+          <div className="rounded-2xl border border-white/[0.07] bg-[#1E1E20] px-3.5 py-2.5 text-xs text-zinc-400">
             关联版本 v{trimmedVersions.join(', v')}（早期快照已按 {MAX_SNAPSHOTS} 个上限自动裁剪，可展开上方查看方案与执行记录）
           </div>
         );
@@ -244,46 +256,49 @@ export function SopPanel({
 
     return (
       <div
-        className={`rounded-xl border p-2.5 transition-colors ${
+        className={`rounded-2xl border p-3 transition-colors ${
           isCurrent
-            ? 'border-blue-500/50 bg-[#121728]'
-            : 'border-zinc-800/90 bg-[#10131C] hover:border-zinc-700'
+            ? 'border-[#4F6BF6]/35 bg-[#1B2238]'
+            : 'border-white/[0.08] bg-[#1E1E20] hover:border-white/[0.14]'
         }`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-xs font-semibold text-zinc-100">版本 v{snap.version}</span>
-              <span className="rounded bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+              <span className="text-[13px] font-semibold text-zinc-100">版本 {snap.version}</span>
+              <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] text-zinc-300">
                 {snap.label}
               </span>
               {isCurrent && (
-                <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
                   当前预览
                 </span>
               )}
             </div>
-            <p className="mt-1 truncate font-mono text-[10px] text-zinc-400">
-              {t.planSnapshot?.title || project.name} · {lines} 行 · {(snap.code.length / 1000).toFixed(1)}k 字符
+            <p className="mt-1 truncate text-xs text-zinc-400">
+              {t.planSnapshot?.title || project.name} ·{' '}
+              <span className="font-mono text-[11px]">
+                {lines} 行 · {(snap.code.length / 1000).toFixed(1)}k 字符
+              </span>
             </p>
           </div>
           <button
             type="button"
             onClick={() => onOpenHistoryDiff(diffBase, snap.version)}
             title="对比代码变更"
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-zinc-700/80 bg-[#0A0B0E] px-2 font-mono text-[10px] text-zinc-200 transition-colors hover:border-blue-500/60 hover:text-blue-200"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-white/[0.08] bg-[#27272A] px-2.5 text-[11px] text-zinc-200 transition-colors hover:bg-[#323236]"
           >
             <GitCompare className="h-3 w-3" aria-hidden />
             Diff
           </button>
         </div>
 
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={busy !== null}
             onClick={() => onInspectVersion(snap.version, 'preview')}
-            className="inline-flex h-6 items-center gap-1 rounded border border-blue-500/40 bg-blue-500/15 px-2 text-[11px] font-medium text-blue-200 transition-colors hover:bg-blue-500/25 disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#4F6BF6] px-3 text-[11px] font-medium text-white transition-colors hover:bg-[#5E78F8] disabled:opacity-50"
           >
             <Eye className="h-3 w-3" aria-hidden />
             {isCurrent ? '在预览区查看' : `切到 v${snap.version} 预览`}
@@ -292,7 +307,7 @@ export function SopPanel({
             type="button"
             disabled={busy !== null}
             onClick={() => onInspectVersion(snap.version, 'source')}
-            className="inline-flex h-6 items-center gap-1 rounded border border-zinc-700 bg-[#0A0B0E] px-2 text-[11px] text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100 disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#27272A] px-3 text-[11px] text-zinc-200 transition-colors hover:bg-[#323236] hover:text-white disabled:opacity-50"
           >
             <Code2 className="h-3 w-3" aria-hidden />
             查看源码
@@ -300,7 +315,7 @@ export function SopPanel({
           <button
             type="button"
             onClick={() => onOpenHistoryDiff(diffBase, snap.version)}
-            className="inline-flex h-6 items-center gap-1 rounded border border-zinc-700 bg-[#0A0B0E] px-2 text-[11px] text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#27272A] px-3 text-[11px] text-zinc-200 transition-colors hover:bg-[#323236] hover:text-white"
           >
             <GitCompare className="h-3 w-3" aria-hidden />
             对比变更
@@ -314,27 +329,27 @@ export function SopPanel({
     const steps = t.steps ?? [];
     const planSnap = t.planSnapshot;
     return (
-      <div className="mt-2 space-y-2 rounded-xl border border-zinc-800/80 bg-[#0D0E12] p-2.5 text-[11px]">
+      <div className="mt-2 space-y-2.5 rounded-2xl border border-white/[0.07] bg-[#1E1E20] p-3 text-xs">
         {steps.length > 0 && (
           <div className="space-y-1.5">
-            <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-zinc-500">执行过程轨迹</p>
+            <p className="text-[11px] font-medium text-zinc-400">执行过程轨迹</p>
             <ul className="space-y-1">
               {steps.map((s, idx) => (
                 <li
                   key={`${s.step}-${idx}`}
-                  className="flex items-start justify-between gap-2 rounded border border-zinc-800/60 bg-[#0A0B0E] px-2 py-1.5"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-white/[0.05] bg-[#161617] px-2.5 py-2"
                 >
                   <div className="flex min-w-0 items-start gap-1.5">
                     {s.status === 'ok' ? (
-                      <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" aria-hidden />
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden />
                     ) : s.status === 'fallback' ? (
-                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" aria-hidden />
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
                     ) : (
-                      <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-rose-400" aria-hidden />
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden />
                     )}
                     <div className="min-w-0">
                       <p className="truncate font-medium text-zinc-200">{s.label}</p>
-                      <p className="break-words text-[10px] text-zinc-400">{s.detail}</p>
+                      <p className="break-words text-[11px] text-zinc-400">{s.detail}</p>
                     </div>
                   </div>
                   <span className="shrink-0 font-mono text-[10px] text-zinc-500">
@@ -347,12 +362,12 @@ export function SopPanel({
         )}
 
         {planSnap && (
-          <div className="space-y-1 border-t border-zinc-800/70 pt-2">
-            <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-purple-300">
+          <div className="space-y-1.5 border-t border-white/[0.06] pt-2.5">
+            <p className="text-[11px] font-medium text-purple-300">
               本轮方案（{planSnap.features.length} 项功能）· {planSnap.title}
             </p>
-            <p className="text-[11px] text-zinc-400">{planSnap.summary}</p>
-            <ul className="list-inside list-disc space-y-0.5 text-[11px] text-zinc-300">
+            <p className="text-xs text-zinc-400">{planSnap.summary}</p>
+            <ul className="list-inside list-disc space-y-0.5 text-xs text-zinc-300">
               {planSnap.features.map((f, i) => (
                 <li key={i}>{f}</li>
               ))}
@@ -361,7 +376,7 @@ export function SopPanel({
         )}
 
         {steps.length === 0 && !planSnap && (
-          <p className="text-[11px] text-zinc-500">
+          <p className="text-xs text-zinc-500">
             {t.planSummary ? `方案摘要：${t.planSummary}` : '早期会话记录暂无详细步骤快照。'}
             {t.notes ? ` · ${t.notes}` : ''}
           </p>
@@ -375,13 +390,13 @@ export function SopPanel({
     return (
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-blue-500/40 bg-blue-600/20 text-blue-300">
-            <Bot className="h-3 w-3" aria-hidden />
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#4F6BF6]/20 text-[#8FA4FF]">
+            <Bot className="h-3.5 w-3.5" aria-hidden />
           </span>
-          <span className="text-xs font-medium text-zinc-200">Atoms Agent</span>
-          <span className="font-mono text-[10px] text-zinc-500">全栈工程师</span>
+          <span className="text-[13px] font-semibold text-zinc-100">Atoms Agent</span>
+          <span className="text-xs text-zinc-500">全栈工程师</span>
         </div>
-        <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${statusMeta.cls}`}>
+        <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusMeta.cls}`}>
           {statusMeta.label}
         </span>
       </div>
@@ -402,17 +417,17 @@ export function SopPanel({
         : `${t.planSummary || '已完成本轮处理'}${t.notes ? `（${t.notes}）` : ''}。`);
 
     return (
-      <div key={t.id} className="space-y-2.5 border-b border-zinc-800/60 pb-3.5">
+      <div key={t.id} className="space-y-3 border-b border-white/[0.06] pb-4">
         {renderUserBubble(t)}
 
-        <div className="space-y-2 pl-0.5">
+        <div className="space-y-2.5 pl-0.5">
           {renderAgentHeader(t)}
 
           <button
             type="button"
             onClick={() => toggleSteps(t.id)}
             aria-expanded={isExpanded}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-[#0D0E12] px-2.5 py-1 text-[11px] text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-[#1E1E20] px-3 py-1 text-xs text-zinc-300 transition-colors hover:bg-[#27272A] hover:text-zinc-100"
           >
             {isExpanded ? (
               <ChevronDown className="h-3.5 w-3.5 text-zinc-400" aria-hidden />
@@ -424,7 +439,7 @@ export function SopPanel({
 
           {isExpanded && renderReadonlyDetails(t)}
 
-          <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-300">{summaryText}</p>
+          <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-zinc-300">{summaryText}</p>
 
           {renderDeliveryCard(t, latestSnap, t.snapshotVersions)}
         </div>
@@ -617,14 +632,14 @@ export function SopPanel({
   );
 
   return (
-    <div className="flex h-full flex-col bg-[#0A0B0E] text-zinc-100">
+    <div className="flex h-full flex-col bg-[#161617] text-zinc-100">
       {/* Compact Sidebar Header */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#0D0E12] px-3">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-[#161617] px-3">
         <select
           aria-label="切换项目"
           value={project.id}
           onChange={(e) => actions.switchProject(e.target.value)}
-          className="h-7 min-w-0 flex-1 rounded border border-zinc-800 bg-[#101116] px-2 text-xs text-zinc-200 focus:border-blue-500 focus:outline-none"
+          className="h-7 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#1E1E20] px-2.5 text-xs text-zinc-200 focus:border-[#4F6BF6] focus:outline-none"
         >
           {workspace.projects.map((p) => {
             const latestVersion = p.snapshots[p.snapshots.length - 1]?.version;
@@ -636,21 +651,21 @@ export function SopPanel({
             );
           })}
         </select>
-        <Btn variant="outline" className="h-7 px-2 text-[11px]" onClick={actions.createProject} aria-label="新建项目">
+        <Btn variant="outline" className="h-7 px-3 text-[11px]" onClick={actions.createProject} aria-label="新建项目">
           <Plus className="h-3.5 w-3.5" aria-hidden /> 新建
         </Btn>
       </div>
 
       {/* Turn & Context Budget Strip */}
-      <div className="flex h-8 shrink-0 items-center justify-between border-b border-zinc-800/70 bg-[#0B0C10] px-3 font-mono text-[10px] tabular-nums">
+      <div className="flex h-8 shrink-0 items-center justify-between border-b border-white/[0.06] bg-[#141415] px-3 text-[11px] tabular-nums">
         <div className="flex items-center gap-2">
           <span
-            className={`rounded border px-1.5 py-0.5 ${
+            className={`rounded-full border px-2 py-0.5 font-medium ${
               turnCount >= RECOMMENDED_MAX_TURNS
-                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
                 : turnCount === RECOMMENDED_MAX_TURNS - 1
-                  ? 'border-blue-500/40 bg-blue-500/15 text-blue-300'
-                  : 'border-zinc-800 bg-[#101116] text-zinc-400'
+                  ? 'border-[#4F6BF6]/35 bg-[#4F6BF6]/15 text-[#9DB0FF]'
+                  : 'border-white/[0.07] bg-[#1E1E20] text-zinc-300'
             }`}
           >
             迭代 {turnCount} / {RECOMMENDED_MAX_TURNS} 轮
@@ -660,144 +675,139 @@ export function SopPanel({
           </span>
         </div>
         {hasSnapshots ? (
-          <span className={codeChars >= SOFT_CODE_CHAR_LIMIT ? 'text-amber-300' : 'text-zinc-500'}>
+          <span className={`font-mono text-[11px] ${codeChars >= SOFT_CODE_CHAR_LIMIT ? 'text-amber-300' : 'text-zinc-500'}`}>
             {(codeChars / 1000).toFixed(1)}k 字符
           </span>
         ) : (
-          <span className="text-zinc-600">建议 3~{RECOMMENDED_MAX_TURNS} 轮迭代</span>
+          <span className="text-zinc-500">建议 3~{RECOMMENDED_MAX_TURNS} 轮迭代</span>
         )}
       </div>
 
       {/* Scrollable Collaboration Timeline */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
-        {/* Empty / Initial State before first turn */}
-        {turns.length === 0 && (
-          <div className="rounded-xl border border-blue-500/25 bg-blue-600/10 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-blue-300">
-                Requirement · 初始需求
-              </span>
-              <span className="font-mono text-[10px] text-zinc-400">可点下方预设快速体验</span>
-            </div>
-            <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
-              {project.requirement.trim() ||
-                '尚未输入需求，请在下方输入框描述应用或点击预设模板。支持 3~5 轮连续修改；超出后可随时查看 Diff、导出或新建项目。'}
-            </p>
-            {!hasSnapshots && (
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {SCENARIOS.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => actions.applyPreset(s.id)}
-                    disabled={busy !== null}
-                    className={`h-6 rounded border px-2 text-[11px] transition-colors disabled:opacity-45 ${
-                      project.requirement === s.requirement
-                        ? 'border-blue-500/60 bg-blue-500/20 text-blue-200'
-                        : 'border-zinc-800 bg-[#101116] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                    }`}
-                  >
-                    {s.name}
-                  </button>
-                ))}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleTimelineScroll}
+          className="h-full space-y-3.5 overflow-y-auto px-3 py-3"
+        >
+          {/* Empty / Initial State before first turn */}
+          {turns.length === 0 && (
+            <div className="rounded-2xl border border-white/[0.07] bg-[#1E1E20] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#9DB0FF]">初始需求</span>
+                <span className="text-[11px] text-zinc-400">可点下方模板快速体验</span>
               </div>
-            )}
-          </div>
-        )}
-
-        {/* Historical Turns */}
-        {historyTurns.map(renderHistoryTurn)}
-
-        {/* Current Active Turn */}
-        {currentTurn && (
-          <div className="space-y-2.5">
-            {renderUserBubble(currentTurn)}
-
-            <div className="space-y-2 pl-0.5">
-              {renderAgentHeader(currentTurn)}
-
-              {isTurnFinishedAndClean ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => toggleSteps(currentTurn.id)}
-                    aria-expanded={Boolean(expandedSteps[currentTurn.id])}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-[#0D0E12] px-2.5 py-1 text-[11px] text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
-                  >
-                    {expandedSteps[currentTurn.id] ? (
-                      <ChevronDown className="h-3.5 w-3.5 text-zinc-400" aria-hidden />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden />
-                    )}
-                    <span>
-                      已处理 {currentTurn.steps?.length || 3} 步 · 展开 01/02/03 阶段与演练
-                    </span>
-                  </button>
-
-                  {expandedSteps[currentTurn.id] && renderStageCards()}
-
-                  <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
-                    {currentTurn.assistantSummary ||
-                      `已完成「${project.name}」（v${currentTurnLatestSnap!.version}），3/3 门禁已通过。可在右侧预览区直接交互测试，或点击下方卡片查看源码与变更对比。`}
-                  </p>
-
-                  {renderDeliveryCard(currentTurn, currentTurnLatestSnap, currentTurn.snapshotVersions)}
-                </>
-              ) : (
-                <>
-                  {currentTurn.assistantSummary && busy === null && (
-                    <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-300">
-                      {currentTurn.assistantSummary}
-                    </p>
-                  )}
-                  {renderStageCards()}
-                </>
+              <p className="mt-1.5 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-zinc-200">
+                {project.requirement.trim() ||
+                  '尚未输入需求，请在下方输入框描述应用或点击预设模板。支持 3~5 轮连续修改；超出后可随时查看 Diff、导出或新建项目。'}
+              </p>
+              {!hasSnapshots && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {SCENARIOS.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => actions.applyPreset(s.id)}
+                      disabled={busy !== null}
+                      className={`h-7 rounded-full border px-3 text-xs transition-colors disabled:opacity-45 ${
+                        project.requirement === s.requirement
+                          ? 'border-[#4F6BF6]/50 bg-[#4F6BF6]/20 text-[#B4C4FF]'
+                          : 'border-white/[0.08] bg-[#27272A] text-zinc-300 hover:bg-[#323236] hover:text-white'
+                      }`}
+                    >
+                      {s.name}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
-          </div>
-        )}
+          )}
 
-        {!currentTurn && renderStageCards()}
+          {/* Historical Turns */}
+          {historyTurns.map(renderHistoryTurn)}
 
-        {/* Dynamic Context-Aware Follow-up Chips */}
-        {activeSnapshot && busy === null && followUpPrompts.length > 0 && (
-          <div className="pt-1">
-            <p className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-zinc-500">
-              Follow-up · 智能推荐下一步（按当前 {autoRun ? 'Build' : 'Plan'} 模式点击直发）
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {followUpPrompts.map((promptText) => (
-                <button
-                  key={promptText}
-                  type="button"
-                  onClick={() => handleFollowUp(promptText)}
-                  className="rounded-full border border-zinc-800 bg-[#101116] px-2.5 py-1 text-left text-[11px] text-zinc-300 transition-colors hover:border-blue-500/50 hover:bg-[#14161D] hover:text-blue-200"
-                >
-                  + {promptText}
-                </button>
-              ))}
+          {/* Current Active Turn */}
+          {currentTurn && (
+            <div className="space-y-3">
+              {renderUserBubble(currentTurn)}
+
+              <div className="space-y-2.5 pl-0.5">
+                {renderAgentHeader(currentTurn)}
+
+                {isTurnFinishedAndClean ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => toggleSteps(currentTurn.id)}
+                      aria-expanded={Boolean(expandedSteps[currentTurn.id])}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-[#1E1E20] px-3 py-1 text-xs text-zinc-300 transition-colors hover:bg-[#27272A] hover:text-zinc-100"
+                    >
+                      {expandedSteps[currentTurn.id] ? (
+                        <ChevronDown className="h-3.5 w-3.5 text-zinc-400" aria-hidden />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden />
+                      )}
+                      <span>
+                        已处理 {currentTurn.steps?.length || 3} 步 · 展开过程与演练
+                      </span>
+                    </button>
+
+                    {expandedSteps[currentTurn.id] && renderStageCards()}
+
+                    <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-zinc-200">
+                      {currentTurn.assistantSummary ||
+                        `已完成「${project.name}」（v${currentTurnLatestSnap!.version}），3/3 门禁已通过。可在右侧预览区直接交互测试，或点击下方卡片查看源码与变更对比。`}
+                    </p>
+
+                    {renderDeliveryCard(currentTurn, currentTurnLatestSnap, currentTurn.snapshotVersions)}
+                  </>
+                ) : (
+                  <>
+                    {currentTurn.assistantSummary && busy === null && (
+                      <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-zinc-300">
+                        {currentTurn.assistantSummary}
+                      </p>
+                    )}
+                    {renderStageCards()}
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <div ref={flowEndRef} />
+          {!currentTurn && renderStageCards()}
+
+          <div ref={flowEndRef} />
+        </div>
+
+        {/* Scroll-to-Bottom Floating Button */}
+        {showScrollBottom && (
+          <button
+            type="button"
+            aria-label="回到底部"
+            onClick={() => flowEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })}
+            className="absolute bottom-3 left-1/2 z-10 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-white/[0.12] bg-[#27272A]/95 text-zinc-100 shadow-xl transition-colors hover:bg-[#323236]"
+          >
+            <ArrowDown className="h-4 w-4" aria-hidden />
+          </button>
+        )}
       </div>
 
-      {/* Bottom Composer, Context Soft Guidance & Staged Wait Banner */}
-      <div className="shrink-0 border-t border-zinc-800/80 bg-[#0D0E12] p-3">
+      {/* Bottom Composer, Horizontal Follow-ups & Soft Guidance */}
+      <div className="shrink-0 border-t border-white/[0.07] bg-[#111112] p-3">
         {busy !== null && waitingSec >= 15 && (
           <div
-            className={`mb-2 flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px] leading-snug ${
+            className={`mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs leading-snug ${
               waitingSec >= 45
-                ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                : 'border-blue-500/35 bg-blue-500/10 text-blue-200'
+                ? 'border-amber-500/25 bg-amber-500/10 text-amber-200'
+                : 'border-[#4F6BF6]/30 bg-[#1B2238] text-[#B4C4FF]'
             }`}
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
             <span>
               {waitingSec >= 45
                 ? `已等待 ${waitingSec}s，上游响应较慢，可继续等待或切换项目重置本次请求。`
-                : `模型正在深度思考与编排中（已等待 ${waitingSec}s），复杂需求通常需要 15~45 秒开始输出…`}
+                : `模型正在思考与编排中（已等待 ${waitingSec}s），复杂需求通常需要 15~45 秒开始输出…`}
             </span>
           </div>
         )}
@@ -805,7 +815,7 @@ export function SopPanel({
         {showAmberSoftGuide && (
           <div
             role="status"
-            className="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-snug text-amber-200"
+            className="mb-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs leading-snug text-amber-200"
           >
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
@@ -815,21 +825,21 @@ export function SopPanel({
               <button
                 type="button"
                 onClick={onOpenHistory}
-                className="inline-flex h-6 items-center gap-1 rounded border border-amber-500/35 bg-amber-500/15 px-2 text-[10px] font-medium text-amber-100 hover:bg-amber-500/25"
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25"
               >
                 <History className="h-3 w-3" aria-hidden /> 查看历史 Diff
               </button>
               <button
                 type="button"
                 onClick={onDownload}
-                className="inline-flex h-6 items-center gap-1 rounded border border-amber-500/35 bg-amber-500/15 px-2 text-[10px] font-medium text-amber-100 hover:bg-amber-500/25"
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25"
               >
                 <Download className="h-3 w-3" aria-hidden /> 导出当前 .html
               </button>
               <button
                 type="button"
                 onClick={actions.createProject}
-                className="inline-flex h-6 items-center gap-1 rounded border border-amber-500/35 bg-amber-500/15 px-2 text-[10px] font-medium text-amber-100 hover:bg-amber-500/25"
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25"
               >
                 <Plus className="h-3 w-3" aria-hidden /> 新建项目继续
               </button>
@@ -838,13 +848,42 @@ export function SopPanel({
         )}
 
         {isNearTurnLimit && (
-          <div className="mb-2 flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1.5 text-[11px] text-blue-200">
-            <Sparkles className="h-3 w-3 shrink-0 text-blue-400" aria-hidden />
+          <div className="mb-2 flex items-center gap-1.5 rounded-xl border border-[#4F6BF6]/25 bg-[#1B2238] px-3 py-1.5 text-xs text-[#B4C4FF]">
+            <Sparkles className="h-3 w-3 shrink-0 text-[#8FA4FF]" aria-hidden />
             <span>已进行 4/{RECOMMENDED_MAX_TURNS} 轮，剩余 1 轮建议聚焦核心调整</span>
           </div>
         )}
 
-        <div className="rounded-xl border border-zinc-800 bg-[#101116] p-2 transition-colors focus-within:border-blue-500/70">
+        {/* Single-row Horizontal Follow-up Chips */}
+        {activeSnapshot && busy === null && followUpPrompts.length > 0 && (
+          <div className="mb-2 flex items-center gap-1.5" aria-label="下一步推荐建议">
+            <div
+              ref={followUpScrollRef}
+              className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar"
+            >
+              {followUpPrompts.map((promptText) => (
+                <button
+                  key={promptText}
+                  type="button"
+                  onClick={() => handleFollowUp(promptText)}
+                  className="shrink-0 whitespace-nowrap rounded-full border border-white/[0.08] bg-[#1E1E20] px-3 py-1 text-xs text-zinc-300 transition-colors hover:border-[#4F6BF6]/50 hover:bg-[#27272A] hover:text-white"
+                >
+                  + {promptText}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              aria-label="向右查看更多建议"
+              onClick={() => followUpScrollRef.current?.scrollBy({ left: 160, behavior: 'smooth' })}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/[0.08] bg-[#1E1E20] text-zinc-400 transition-colors hover:bg-[#27272A] hover:text-zinc-100"
+            >
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-white/[0.08] bg-[#1E1E20] p-2.5 transition-colors focus-within:border-[#4F6BF6]/60">
           <textarea
             aria-label="需求描述"
             value={draft}
@@ -862,33 +901,33 @@ export function SopPanel({
                 ? '基于当前应用继续微调，例如：补充白色主题样式…（Enter 发送，Shift+Enter 换行）'
                 : '输入需求或补充调整要求…（Enter 提交，Shift+Enter 换行）'
             }
-            className="w-full resize-none bg-transparent px-1.5 py-1 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
+            className="w-full resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
           />
-          <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-zinc-800/70 pt-2">
-            <div className="inline-flex rounded border border-zinc-800 bg-[#0A0B0E] p-0.5" role="group" aria-label="自动推进模式">
+          <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+            <div className="inline-flex rounded-full border border-white/[0.07] bg-[#161617] p-0.5" role="group" aria-label="自动推进模式">
               <button
                 type="button"
                 onClick={() => actions.setAutoRun(true)}
                 disabled={busy !== null}
-                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
-                  autoRun ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                className={`inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors ${
+                  autoRun ? 'bg-[#4F6BF6] text-white' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Hammer className="h-3 w-3" aria-hidden /> Build
+                <Hammer className="h-3 w-3" aria-hidden /> 构建
               </button>
               <button
                 type="button"
                 onClick={() => actions.setAutoRun(false)}
                 disabled={busy !== null}
-                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
+                className={`inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors ${
                   !autoRun ? 'bg-purple-500/25 text-purple-200' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <ListChecks className="h-3 w-3" aria-hidden /> Plan
+                <ListChecks className="h-3 w-3" aria-hidden /> 计划
               </button>
             </div>
 
-            <Btn onClick={handleComposerSubmit} disabled={busy !== null || !draft.trim()} className="h-7 px-2.5 text-[11px]">
+            <Btn onClick={handleComposerSubmit} disabled={busy !== null || !draft.trim()} className="h-7 px-3 text-[11px]">
               {busy !== null ? (
                 <>
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden />

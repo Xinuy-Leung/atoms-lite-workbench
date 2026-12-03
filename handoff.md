@@ -1,7 +1,7 @@
 # Atoms-Lite 阶段交接与检查点（Handoff）
 
-- **最近更新时间**：2026-12-03 15:08
-- **当前分支 / 基线**：`main`（基于 `a410a16` 完成 V1+ 多轮增量闭环及 V1.2 对话体验对齐：动态 Follow-up、右用户/左 Agent 交付总结、历史全量只读回溯与版本卡直达）
+- **最近更新时间**：2026-12-03 15:39
+- **当前分支 / 基线**：`main`（基于 `f59bf34` 完成 Batch 1 视觉换肤、顶栏/骨架屏壳层对齐与 HTML Meta 清理）
 - **目标对标官网**：https://atoms.dev/
 - **线上验证地址**：https://atoms.yueheng.online/
 - **基线契约**：[SPEC.md](./SPEC.md)、[AGENTS.md](./AGENTS.md)、[DESIGN.md](./DESIGN.md)
@@ -41,6 +41,13 @@
   - **右用户 / 左 Agent 对话节奏与交付引导**：`SopPanel` 采用右对齐用户气泡 + 左对齐 `Atoms Agent` 回复（含可折叠 `已处理 N 步` 过程条、交付总结与带「预览 / 查看源码 / 对比变更」的版本交付卡）；
   - **历史全量只读回溯与直达联动**：`IterationTurn` 记录只读 `planSnapshot`、`steps`、`assistantSummary` 与 `followUps`；支持在历史消息展开查看 01/02/03 过程与本轮方案功能清单，点击历史版本的「查看源码」直切 `Code` 视图（修复空闲切版被 Follow Mode 拽回问题），点击「对比变更」自动打开 `HistoryDrawer` 并定位对应 `base → target` 行级 Diff。
 - **实测验收（2026-12-03 15:08）**：`npm run verify` 全量通过；本地 `ego-browser` 完成 V1+ 五轮真实 LLM 闭环及 V1.2 对话体验对齐实测（动态 Follow-up 随看板场景生成且点击后自动淘汰防重复、右用户/左 Agent 交付总结与版本卡直达、历史轮次只读展开 01/02/03 过程轨迹与方案并直切 `v1` 只读源码及 `v1 → v2` 行级 Diff），截图验收全部通过。
+
+### 6. Batch 1 视觉换肤、壳层对齐与 HTML Meta 清理（基于 `f59bf34`）
+- **HTML `<head>` Meta 与 Title 清理（`index.html`、`vite.config.ts`）**：移除脚手架 `data-mgx-overview` 属性与 `debug`/`开发` 字样，统一 `Atoms-Lite · 轻量 AI 应用生成工作台` 与暖炭黑 `theme-color: #161617`。
+- **暖炭黑 + 靛蓝主色体系（`src/index.css`、`Btn.tsx`、`tooltip.tsx`、`HomePage.tsx`、`StageCard.tsx`、`PlanEditor.tsx`、`HistoryDrawer.tsx`、`SopPanel.tsx`、`SandboxPanel.tsx`）**：全面替换冷黑终端色调为 `#111112 / #161617 / #1E1E20 / #27272A` 分层，边框降噪至 `border-white/[0.07]`，主强调色切换为 `#4F6BF6`，统一 `rounded-2xl` 卡片/输入区与 `rounded-full` 胶囊按钮，移除全大写英文等宽小标题并提升正文至 `13.5px~14px`。
+- **顶栏双区对齐与轻量分享（`TopBar.tsx`、`Index.tsx`）**：TopBar 左侧与聊天栏宽度同步（`md:w-[400px] lg:w-[430px]`），将「历史」与折叠切换钮移至中缝处并补齐 Radix `Tooltip`；「在新标签页打开」「重跑沙箱」收归 TopBar 右侧，消除桌面端预览冗余副顶栏；新增本地运行态「分享」弹窗（导出 `.html` / 复制源码 / 新标签页预览）。
+- **暗色骨架屏与时间线微交互（`SandboxPanel.tsx`、`SopPanel.tsx`）**：首次生成与版本切换/重跑过渡期展示暖炭黑 `BuildingSkeleton` 骨架屏；`Follow-up` 改为输入区上方单行横向滚动胶囊（带右滑查看更多按钮），对话流上滑超 `120px` 显示浮动圆形回到底部按钮。
+- **实测验收（2026-12-03 15:39）**：`npm run verify` 全量通过；`dist/index.html` 已确认仅保留 `Atoms-Lite` 标题与描述、零 `debug`/`开发`/`data-mgx-overview` 残留；`ego-browser` 完成首页、工作台双区顶栏对齐、本地分享弹窗、聊天栏全屏折叠、单行 `Follow-up` 与 `BuildingSkeleton` 骨架屏 5 场景截图验收且零控制台错误（期间发现并顺手修复了构建态「关注中」徽标遮挡耗时计时及 900px 宽度下首页模板卡片尾行单字换行问题）。
 
 ## 二、当前开放待办（Open Items）
 

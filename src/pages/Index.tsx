@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { useWorkbench } from '@/hooks/useWorkbench';
 import type { Viewport } from '@/hooks/useWorkbench';
 import type { Snapshot } from '@/lib/types';
@@ -28,6 +29,18 @@ function downloadSnapshotHtml(projectName: string, snap: Snapshot) {
   a.download = `${projectName.replace(/[\\/:*?"<>|\s]+/g, '-') || 'atoms-lite-app'}-v${snap.version}.html`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function openSnapshotInNewTab(snap: Snapshot) {
+  const blob = new Blob([snap.code], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const opened = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!opened) {
+    URL.revokeObjectURL(url);
+    toast.info('浏览器拦截了新标签页弹窗，请允许弹出窗口或直接导出 .html');
+    return;
+  }
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export default function Index() {
@@ -97,7 +110,7 @@ export default function Index() {
   }
 
   return (
-    <div className="flex h-screen min-h-screen flex-col bg-[#09090B] text-zinc-100">
+    <div className="flex h-screen min-h-screen flex-col bg-[#161617] text-zinc-100">
       <TopBar
         wb={wb}
         activeTab={tab}
@@ -112,6 +125,8 @@ export default function Index() {
         onMobilePaneChange={setMobilePane}
         onOpenHistory={openHistory}
         onGoHome={goHome}
+        onRerun={wb.actions.rerun}
+        onOpenNewTab={() => wb.activeSnapshot && openSnapshotInNewTab(wb.activeSnapshot)}
         onDownload={() => wb.activeSnapshot && downloadSnapshotHtml(wb.project.name, wb.activeSnapshot)}
       />
 
@@ -120,7 +135,7 @@ export default function Index() {
           <aside
             className={`${
               mobilePane === 'sop' ? 'flex w-full' : 'hidden'
-            } min-h-0 shrink-0 flex-col border-r border-zinc-800/80 md:flex md:w-[400px] lg:w-[430px]`}
+            } min-h-0 shrink-0 flex-col border-r border-white/[0.07] md:flex md:w-[400px] lg:w-[430px]`}
           >
             <SopPanel
               wb={wb}

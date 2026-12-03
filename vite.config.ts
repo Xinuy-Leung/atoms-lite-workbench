@@ -13,9 +13,10 @@ import { webSdkEntityUpdateGuard } from './plugins/web-sdk-entity-update-guard';
 import { overviewHtmlPlaceholders, pageMetadata } from './plugins/overview-metadata';
 import { handleAgentStep, handleAgentStepStream, normalizeStepRequest } from './api/_lib/agentStepCore';
 
-process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'Atoms-Lite';
+process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'Atoms-Lite · 轻量 AI 应用生成工作台';
 process.env.VITE_APP_DESCRIPTION ??=
-  process.env.OVERVIEW_DESCRIPTION ?? '轻量 AI Native 应用生成工作台，无需登录即可编排、预览、源码下载与版本回退。';
+  process.env.OVERVIEW_DESCRIPTION ??
+  'Atoms-Lite 轻量 AI 应用生成工作台：用自然语言快速生成、实时预览、多轮迭代与导出独立单文件应用，免登录即刻体验。';
 process.env.VITE_APP_LOGO_URL ??= process.env.OVERVIEW_LOGO_URL ?? '/favicon.svg';
 
 function ensureBuildOutDir() {

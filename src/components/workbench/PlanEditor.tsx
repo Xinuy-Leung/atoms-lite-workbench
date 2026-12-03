@@ -3,7 +3,7 @@ import { Check, Plus, Trash2 } from 'lucide-react';
 import type { Plan } from '@/lib/types';
 
 const inputCls =
-  'w-full rounded-md border border-zinc-800 bg-[#0A0B0E] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-blue-500 focus:outline-none disabled:opacity-50';
+  'w-full rounded-xl border border-white/[0.08] bg-[#161617] px-3 py-1.5 text-[13px] text-zinc-100 placeholder:text-zinc-500 focus:border-[#4F6BF6]/60 focus:outline-none disabled:opacity-50';
 
 interface PlanEditorProps {
   plan: Plan;
@@ -17,24 +17,24 @@ export function PlanEditor({ plan, locked, onChange }: PlanEditorProps) {
 
   if (locked) {
     return (
-      <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-[#0A0B0E] p-3">
+      <div className="space-y-2 rounded-xl border border-white/[0.07] bg-[#161617] p-3">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-semibold text-zinc-100">{plan.title}</p>
-          <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
+          <p className="text-[13px] font-semibold text-zinc-100">{plan.title}</p>
+          <span className="rounded-full bg-purple-500/15 px-2 py-0.5 text-[11px] font-medium text-purple-300">
             已批准交接
           </span>
         </div>
-        <p className="text-[11px] leading-relaxed text-zinc-400">{plan.summary}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{plan.summary}</p>
         <ul className="space-y-1 pt-0.5">
           {plan.features.map((f, idx) => (
-            <li key={`${idx}-${f}`} className="flex items-start gap-2 text-xs text-zinc-300">
+            <li key={`${idx}-${f}`} className="flex items-start gap-2 text-[13px] text-zinc-300">
               <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden />
               <span>{f}</span>
             </li>
           ))}
         </ul>
         {plan.dataModel.length > 0 && (
-          <p className="border-t border-zinc-800/70 pt-2 font-mono text-[10px] text-zinc-500">
+          <p className="border-t border-white/[0.06] pt-2 font-mono text-[10px] text-zinc-500">
             {plan.dataModel.join(' · ')}
           </p>
         )}
@@ -61,12 +61,12 @@ export function PlanEditor({ plan, locked, onChange }: PlanEditorProps) {
   };
 
   return (
-    <div className="space-y-3 rounded-lg border border-purple-500/35 bg-[#0D0E14] p-3">
+    <div className="space-y-3 rounded-xl border border-white/[0.07] bg-[#161617] p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-purple-300">
-          Plan Approval · 等待指挥官确认
+        <span className="text-xs font-medium text-purple-300">
+          方案确认 · 勾选或增删功能点
         </span>
-        <span className="font-mono text-[10px] text-zinc-400">{plan.features.filter((f) => f.trim()).length} 项功能</span>
+        <span className="text-[11px] text-zinc-400">{plan.features.filter((f) => f.trim()).length} 项功能</span>
       </div>
 
       <div className="space-y-2">
@@ -87,25 +87,25 @@ export function PlanEditor({ plan, locked, onChange }: PlanEditorProps) {
       </div>
 
       <div className="space-y-1.5">
-        <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-zinc-500">核心功能清单</p>
+        <p className="text-[11px] font-medium text-zinc-400">核心功能清单</p>
         <div className="space-y-1.5">
           {plan.features.map((feat, idx) => (
             <div key={idx} className="flex items-center gap-1.5">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-purple-500/40 bg-purple-500/15 text-purple-300">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-purple-500/35 bg-purple-500/15 text-purple-300">
                 <Check className="h-3 w-3" aria-hidden />
               </span>
               <input
                 aria-label={`功能点 ${idx + 1}`}
                 value={feat}
                 onChange={(e) => updateFeature(idx, e.target.value)}
-                className="h-7 min-w-0 flex-1 rounded border border-zinc-800 bg-[#0A0B0E] px-2 text-xs text-zinc-100 focus:border-purple-500 focus:outline-none"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-white/[0.07] bg-[#1E1E20] px-2.5 text-[13px] text-zinc-100 focus:border-[#4F6BF6]/60 focus:outline-none"
               />
               <button
                 type="button"
                 aria-label={`删除功能点 ${idx + 1}`}
                 disabled={plan.features.length <= 1}
                 onClick={() => removeFeature(idx)}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-30"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-30"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden />
               </button>
@@ -125,13 +125,13 @@ export function PlanEditor({ plan, locked, onChange }: PlanEditorProps) {
               }
             }}
             placeholder="补充一条功能需求（Enter 添加）"
-            className="h-7 min-w-0 flex-1 rounded border border-dashed border-zinc-700 bg-[#0A0B0E] px-2 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-purple-500 focus:outline-none"
+            className="h-8 min-w-0 flex-1 rounded-lg border border-dashed border-white/[0.12] bg-[#1E1E20] px-2.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-[#4F6BF6]/60 focus:outline-none"
           />
           <button
             type="button"
             onClick={addFeature}
             disabled={!newFeature.trim()}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-zinc-800 bg-[#14161D] px-2 text-[11px] text-zinc-200 hover:border-zinc-700 disabled:opacity-40"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-white/[0.08] bg-[#242427] px-3 text-xs text-zinc-200 hover:bg-[#2E2E32] disabled:opacity-40"
           >
             <Plus className="h-3 w-3" aria-hidden /> 添加
           </button>
@@ -142,14 +142,14 @@ export function PlanEditor({ plan, locked, onChange }: PlanEditorProps) {
         <button
           type="button"
           onClick={() => setShowMeta((v) => !v)}
-          className="font-mono text-[10px] text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline"
+          className="text-[11px] text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
         >
           {showMeta ? '收起数据模型与额外约束' : `编辑数据模型与额外约束（${plan.dataModel.length} 模型 / ${plan.constraints.length} 约束）`}
         </button>
         {showMeta && (
           <div className="mt-2 space-y-2">
             <label className="block">
-              <span className="mb-1 block font-mono text-[10px] text-zinc-500">数据模型（每行一条）</span>
+              <span className="mb-1 block text-[11px] text-zinc-500">数据模型（每行一条）</span>
               <textarea
                 className={`${inputCls} resize-y font-mono text-[11px]`}
                 rows={2}
@@ -158,7 +158,7 @@ export function PlanEditor({ plan, locked, onChange }: PlanEditorProps) {
               />
             </label>
             <label className="block">
-              <span className="mb-1 block font-mono text-[10px] text-zinc-500">补充额外约束（每行一条）</span>
+              <span className="mb-1 block text-[11px] text-zinc-500">补充额外约束（每行一条）</span>
               <textarea
                 className={`${inputCls} resize-y font-mono text-[11px]`}
                 rows={3}

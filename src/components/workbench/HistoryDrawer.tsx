@@ -171,13 +171,13 @@ export function HistoryDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-full w-full max-w-4xl flex-col border-l border-zinc-800 bg-[#0D0E12] text-zinc-100 shadow-2xl">
+      <div className="flex h-full w-full max-w-4xl flex-col border-l border-white/[0.08] bg-[#161617] text-zinc-100 shadow-2xl">
         {/* Header */}
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#111112] px-4">
           <div className="flex items-center gap-2.5">
-            <GitCompare className="h-4 w-4 text-blue-400" aria-hidden />
+            <GitCompare className="h-4 w-4 text-[#8FA4FF]" aria-hidden />
             <h2 className="text-sm font-semibold">版本快照历史与行级 Diff</h2>
-            <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+            <span className="rounded-full bg-white/[0.07] px-2.5 py-0.5 font-mono text-[10px] text-zinc-300">
               {snapshots.length} / 5 快照
             </span>
           </div>
@@ -185,7 +185,7 @@ export function HistoryDrawer({
             type="button"
             onClick={onClose}
             aria-label="关闭抽屉"
-            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-zinc-100"
           >
             <X className="h-4 w-4" aria-hidden />
           </button>
@@ -193,13 +193,13 @@ export function HistoryDrawer({
 
         {/* Body */}
         {!snapshots.length ? (
-          <div className="flex flex-1 items-center justify-center p-8 text-xs text-zinc-500">
+          <div className="flex flex-1 items-center justify-center p-8 text-[13px] text-zinc-500">
             暂无构建快照，生成应用后可在此对比版本差异与一键切换。
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col md:flex-row">
             {/* Version List */}
-            <aside className="max-h-48 shrink-0 space-y-1.5 overflow-y-auto border-b border-zinc-800 bg-[#0A0B0E] p-3 md:max-h-none md:w-72 md:border-b-0 md:border-r">
+            <aside className="max-h-48 shrink-0 space-y-1.5 overflow-y-auto border-b border-white/[0.07] bg-[#111112] p-3 md:max-h-none md:w-72 md:border-b-0 md:border-r">
               {ordered.map((s) => {
                 const selected = targetSnap?.version === s.version;
                 const isCurrent = activeVersion === s.version;
@@ -212,19 +212,19 @@ export function HistoryDrawer({
                       const idx = snapshots.findIndex((item) => item.version === s.version);
                       setBaseVersion(idx > 0 ? snapshots[idx - 1].version : null);
                     }}
-                    className={`flex w-full flex-col gap-1.5 rounded-lg border p-2.5 text-left transition-colors ${
+                    className={`flex w-full flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-colors ${
                       selected
-                        ? 'border-blue-500/50 bg-[#14161D]'
-                        : 'border-zinc-800/70 bg-[#101116] hover:border-zinc-700'
+                        ? 'border-[#4F6BF6]/45 bg-[#1B2238]'
+                        : 'border-white/[0.06] bg-[#1E1E20] hover:border-white/[0.12]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-mono text-xs font-medium text-zinc-100">{s.label}</span>
-                      <span className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${SOURCE_BADGE[s.source]}`}>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] ${SOURCE_BADGE[s.source]}`}>
                         {s.source}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                    <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
                       <span>
                         {new Date(s.createdAt).toLocaleTimeString()} · {s.code.split('\n').length} 行
                       </span>
@@ -241,15 +241,15 @@ export function HistoryDrawer({
 
             {/* Diff Pane */}
             {targetSnap && (
-              <div className="flex min-w-0 flex-1 flex-col bg-[#0A0B0E]">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#0D0E12] px-4 py-2.5">
+              <div className="flex min-w-0 flex-1 flex-col bg-[#161617]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[#1A1A1C] px-4 py-2.5">
                   <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                    <span className="text-zinc-500">基准:</span>
+                    <span className="text-zinc-400">基准:</span>
                     <select
                       aria-label="选择基准版本"
                       value={baseVersion ?? ''}
                       onChange={(e) => setBaseVersion(e.target.value ? Number(e.target.value) : null)}
-                      className="h-7 rounded border border-zinc-800 bg-[#101116] px-2 text-xs text-zinc-200 focus:border-blue-500 focus:outline-none"
+                      className="h-7 rounded-lg border border-white/[0.08] bg-[#242427] px-2 text-xs text-zinc-200 focus:border-[#4F6BF6] focus:outline-none"
                     >
                       <option value="">空白基线</option>
                       {snapshots
@@ -260,17 +260,17 @@ export function HistoryDrawer({
                           </option>
                         ))}
                     </select>
-                    <span className="text-zinc-500">→ {targetSnap.label}</span>
+                    <span className="text-zinc-400">→ {targetSnap.label}</span>
                     <span className="text-emerald-400">+{addedCount}</span>
                     <span className="text-rose-400">-{deletedCount}</span>
                     {baseSnap && addedCount + deletedCount > 0 && (
                       <button
                         type="button"
                         onClick={() => setChangesOnly((v) => !v)}
-                        className={`rounded border px-2 py-0.5 text-[11px] transition-colors ${
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
                           changesOnly
-                            ? 'border-blue-500/50 bg-blue-500/15 text-blue-300'
-                            : 'border-zinc-800 bg-[#101116] text-zinc-400 hover:text-zinc-200'
+                            ? 'border-[#4F6BF6]/40 bg-[#4F6BF6]/15 text-[#9DB0FF]'
+                            : 'border-white/[0.08] bg-[#242427] text-zinc-400 hover:text-zinc-200'
                         }`}
                       >
                         {changesOnly ? '仅看变更' : '显示全文'}
@@ -280,13 +280,13 @@ export function HistoryDrawer({
                   <div className="flex items-center gap-2">
                     <Btn
                       variant="outline"
-                      className="h-7 px-2.5 text-[11px]"
+                      className="h-7 px-3 text-[11px]"
                       onClick={() => onDownloadSnapshot(targetSnap)}
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden /> 导出
                     </Btn>
                     <Btn
-                      className="h-7 px-2.5 text-[11px]"
+                      className="h-7 px-3 text-[11px]"
                       disabled={busy || activeVersion === targetSnap.version}
                       onClick={() => {
                         onSelectVersion(targetSnap.version);
@@ -303,7 +303,7 @@ export function HistoryDrawer({
                   {visibleDiffLines.map((item) => {
                     if (item.kind === 'gap') {
                       return (
-                        <div key={item.key} className="border-y border-zinc-800/70 bg-zinc-900/50 px-4 py-1 text-[11px] text-zinc-500">
+                        <div key={item.key} className="border-y border-white/[0.06] bg-white/[0.03] px-4 py-1 text-[11px] text-zinc-500">
                           ··· 折叠 {item.hidden} 行未改动上下文 ···
                         </div>
                       );
