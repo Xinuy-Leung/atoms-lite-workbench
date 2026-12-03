@@ -2,23 +2,9 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import fs from 'node:fs';
 import path from 'path';
-import { viteSourceLocator } from '@metagptx/vite-plugin-source-locator';
-import { atoms } from '@metagptx/web-sdk/plugins';
-import { vitePrerenderPlugin } from 'vite-prerender-plugin';
 import Sitemap from 'vite-plugin-sitemap';
-import { getBlogRoutes } from './prerender/blog-routes.js';
-import { getSitemapLastmod } from './prerender/blog-sitemap.js';
-import { reactHmrGuard } from './plugins/react-hmr-guard';
-import { webSdkEntityUpdateGuard } from './plugins/web-sdk-entity-update-guard';
-import { overviewHtmlPlaceholders, pageMetadata } from './plugins/overview-metadata';
 import { handleAgentStep, handleAgentStepStream, normalizeStepRequest } from './api/_lib/agentStepCore';
 import { normalizeTelemetryPayload, recordServerTelemetry } from './api/_lib/telemetryCore';
-
-process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'Atoms-Lite · 轻量 AI 应用生成工作台';
-process.env.VITE_APP_DESCRIPTION ??=
-  process.env.OVERVIEW_DESCRIPTION ??
-  'Atoms-Lite 轻量 AI 应用生成工作台：用自然语言快速生成、实时预览、多轮迭代与导出独立单文件应用，免登录即刻体验。';
-process.env.VITE_APP_LOGO_URL ??= process.env.OVERVIEW_LOGO_URL ?? '/favicon.svg';
 
 function ensureBuildOutDir() {
   let outDir = path.resolve(__dirname, 'dist');
@@ -149,36 +135,18 @@ function telemetryDevProxy(): Plugin {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig(({ command, mode }) => {
-  const blogPrerenderRoutes = command === 'build' ? getBlogRoutes() : [];
-
+export default defineConfig(({ mode }) => {
   return {
     plugins: [
       agentStepDevProxy(mode),
       telemetryDevProxy(),
-      overviewHtmlPlaceholders(),
-      viteSourceLocator({
-        prefix: 'mgx', // Prefix used to identify source locations; do not change.
-      }),
-      webSdkEntityUpdateGuard(path.resolve(__dirname, 'src')),
-      reactHmrGuard(),
       react(),
-      atoms(),
       ensureBuildOutDir(),
       Sitemap({
         hostname: process.env.SITE_URL || 'https://atoms.yueheng.online',
-        lastmod: getSitemapLastmod(),
         readable: true,
         generateRobotsTxt: true,
       }),
-      ...(blogPrerenderRoutes.length > 0
-        ? vitePrerenderPlugin({
-            renderTarget: '#root',
-            prerenderScript: path.resolve(__dirname, 'prerender/index.js'),
-            additionalPrerenderRoutes: blogPrerenderRoutes,
-          })
-        : []),
-      pageMetadata(),
     ],
     resolve: {
       alias: {
@@ -194,47 +162,9 @@ export default defineConfig(({ command, mode }) => {
       rollupOptions: {
         output: {
           manualChunks: {
-            // Vendor chunks
             'react-vendor': ['react', 'react-dom'],
             'router-vendor': ['react-router-dom'],
-            'ui-vendor': [
-              '@radix-ui/react-accordion',
-              '@radix-ui/react-alert-dialog',
-              '@radix-ui/react-aspect-ratio',
-              '@radix-ui/react-avatar',
-              '@radix-ui/react-checkbox',
-              '@radix-ui/react-collapsible',
-              '@radix-ui/react-context-menu',
-              '@radix-ui/react-dialog',
-              '@radix-ui/react-dropdown-menu',
-              '@radix-ui/react-hover-card',
-              '@radix-ui/react-label',
-              '@radix-ui/react-menubar',
-              '@radix-ui/react-navigation-menu',
-              '@radix-ui/react-popover',
-              '@radix-ui/react-progress',
-              '@radix-ui/react-radio-group',
-              '@radix-ui/react-scroll-area',
-              '@radix-ui/react-select',
-              '@radix-ui/react-separator',
-              '@radix-ui/react-slider',
-              '@radix-ui/react-slot',
-              '@radix-ui/react-switch',
-              '@radix-ui/react-tabs',
-              '@radix-ui/react-toast',
-              '@radix-ui/react-toggle',
-              '@radix-ui/react-toggle-group',
-              '@radix-ui/react-tooltip',
-            ],
-            'form-vendor': ['react-hook-form', '@hookform/resolvers', 'zod'],
-            'utils-vendor': [
-              'axios',
-              'clsx',
-              'tailwind-merge',
-              'class-variance-authority',
-              'date-fns',
-              'lucide-react',
-            ],
+            'ui-vendor': ['@radix-ui/react-tooltip', 'sonner', 'lucide-react'],
             'query-vendor': ['@tanstack/react-query'],
           },
         },

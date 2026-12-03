@@ -1,27 +1,60 @@
-# AGENTS.md — 项目级工程规范与协作红线
+# Atoms-Lite Workbench 项目规范
 
-## 1. 协作定位与工作流协议
-- **工程原则**：最小改动（Minimal Diff）、契约优先（Types First）、确定性验收。
-- **轻量文档裁剪原则**：遵循全局工程治理习惯，但针对本次 6–8 小时 MVP 时间盒，将传统分散的 `prd / arc / plan` 三类过程产物收口合并为根目录单一 `SPEC.md` 契约 + `handoff.md` 阶段检查点，避免过度文档维护消耗开发带宽。
-- **单文件聚焦**：每次修改仅针对明确指定的目标文件（`@filename`），严禁无故重构无关组件、调整目录结构或引入多余第三方依赖。
-- **修改前对齐**：涉及状态机流转或跨模块接口变更时，先确认类型定义兼容性再动手实现。
-- **阶段留痕与安全回滚**：每完成一个核心里程碑或重要阶段变更，立刻执行一次语义化 `git commit` 锁定检查点，并同步更新 `handoff.md` 记录当前基线与待办；若连续两轮修改未收敛，直接 `git reset --hard` 回退至上一个干净提交。
+## 项目定位
 
-## 2. 本仓库核心工程红线（Must Comply）
-1. **零登录拦截**：首屏直达工作台，严禁生成或引入任何登录、注册、鉴权拦截页面。
-2. **密钥与网络隔离**：
-   - `LLM_API_KEY` 仅允许在服务端边缘/无状态代理路由 `/api/agent/step`（如 `api/agent/step.ts` 或 `functions/api/agent/step.ts`）读取，严禁泄露至客户端打包代码或 `VITE_` 公开环境变量；
-   - 主工作台及生成的沙箱 HTML 产物严禁引用任何海外外部 CDN（样式、图标、字体、脚本全部本地打包或内联）。
-3. **契约锁定（Types First）**：核心状态机与交接协议（`HandoffContext` / `Revision` / `TraceEvent`）类型定义为单一事实来源，未经确认不得随意删改已有字段。
-4. **防死循环与防崩溃底线**：
-   - 预览沙箱 `postMessage` 错误监听必须校验唯一 `runId`，自动自愈修复次数严格上限 `2` 次；
-   - `localStorage` 写入必须包裹 `try/catch`（防 `QuotaExceededError`），单项目最多保留最近 `5` 个不可变快照，超限自动淘汰最早快照。
-5. **降级防冷场**：`/api/agent/step` 必须具备硬超时控制与 JSON 容错提取；未配置模型密钥、本地纯静态预览或上游超时时，前端与服务端均可平滑降级返回预设结构化方案或可交互单文件 HTML 产物。
+React 18 + Vite 5 + TypeScript + Tailwind CSS + 无状态边缘代理（Vercel / EdgeOne Pages）的 AI Native 应用生成与监控工作台。功能与部署手册见 [README.md](README.md)。
 
-## 3. 交付验收门禁（Done Criteria）
-每次核心模块改动后，必须确认以下条件成立方可提交：
-- 运行 `npm run verify`（或 `pnpm run verify`），确认 `tsc --noEmit`、`eslint`、生产构建与环境变量文档一致性校验零报错；
-- 文档与基线同步门禁：
-  - 凡改动 `api/`、`functions/`、`src/hooks/`、`src/lib/types.ts` 或完成了 `handoff.md` 中列出的待办，提交前必须同步更新 `handoff.md` 的基线时间、状态与待办；
-  - 凡新增、修改或移除服务端环境变量（`LLM_*` / `SITE_URL` 等）、构建脚本或部署入口，提交前必须同步更新 `.env.example` 与 `README.md`；
-- 端到端主链路（预设填充 → 方案确认 → 应用生成 → 沙箱交互渲染 → 刷新持久化恢复）完整跑通，浏览器控制台无运行时异常。
+## 核心目录与关键入口
+
+```text
+atoms-lite-workbench/
+├── api/            # Vercel Serverless 路由与双端共享核心 (_lib/)
+├── functions/      # EdgeOne Pages 边缘函数入口
+├── src/            # 前端 React 应用与状态机
+├── tests/          # 纯函数单元测试（Node 22 原生 node:test）
+├── scripts/        # 文档与环境变量一致性门禁脚本
+└── docs/           # 现行产品/架构文档及历史归档
+```
+
+关键修改入口：
+- 核心状态机与沙箱自愈：[src/hooks/useWorkbench.ts](src/hooks/useWorkbench.ts)
+- 核心类型契约真源：[src/lib/types.ts](src/lib/types.ts)
+- 大模型流式代理与 JSON/HTML 容错：[api/_lib/agentStepCore.ts](api/_lib/agentStepCore.ts)
+- 监控埋点与多维统计：[src/lib/telemetry.ts](src/lib/telemetry.ts)、[src/pages/Monitor.tsx](src/pages/Monitor.tsx)
+
+## 文档入口
+
+- 进度、待办与验证快照：[ROADMAP.md](ROADMAP.md)
+- 产品需求与设计规范：[docs/product/prd.md](docs/product/prd.md)、[docs/product/design.md](docs/product/design.md)
+- 系统架构与取舍：[docs/architecture/overview.md](docs/architecture/overview.md)
+
+## 约定与技术禁区
+
+- 跨端运行时禁区：`api/_lib/` 同时被 `functions/api/`（EdgeOne 边缘运行时）和 `api/`（Vercel）引用，**严禁在 `api/_lib/` 中使用 `node:fs`、`node:path` 等 Node 专属 API**，仅使用标准 Web API（`fetch`、`ReadableStream`、`TextEncoder` 等）。
+- 单测边界禁区：`tests/` 通过 Node 22 原生类型剥离与 `tests/ts-resolve.mjs` 执行，**仅允许导入纯 TS 逻辑模块，禁止直接导入含 JSX / React / 浏览器 DOM 的模块**。
+- 契约与状态防崩：修改 [src/lib/types.ts](src/lib/types.ts) 或 [src/lib/telemetry.ts](src/lib/telemetry.ts) 字段须保持本地已有 `localStorage` 数据向后兼容；`localStorage` 写入必包 `try/catch`，单项目快照上限 `MAX_SNAPSHOTS = 5`。
+- 沙箱防死循环：`<iframe>` 通信严格校验唯一 `runId`，自动自愈上限 `MAX_FIXES = 2`；无密钥或上游异常时须平滑降级至本地预设引擎。
+- 环境变量门禁：任何 `LLM_*` 或 `SITE_URL` 增删改必须同步更新 `.env.example` 与 `README.md`，由 `scripts/check-docs.mjs` 强制拦截。
+
+## 项目红线
+
+- 零登录拦截：首屏直达启动台与工作台，严禁引入登录、注册或鉴权拦截页。
+- 密钥与网络隔离：`LLM_API_KEY` 仅允许在服务端代理读取，严禁使用 `VITE_` 前缀暴露到前端；工作台与生成的沙箱 HTML 严禁引用海外外部 CDN。
+
+## 强制开发门禁与验证命令
+
+本地开发（监听 `http://localhost:3000`）：
+
+```bash
+pnpm install && pnpm run dev
+```
+
+每次代码变动后必须按范围执行对应门禁（未通过不得宣称完成）：
+- **局部纯函数改动**（仅改动 `api/_lib/`、`src/lib/sandbox.ts`、`src/lib/telemetry.ts` 或 `tests/`）：必跑定向单测：
+  ```bash
+  pnpm run test
+  ```
+- **跨模块改动、改动 `api/` / `functions/` / `src/hooks/` / 路由配置，或准备提交前**：必跑全量门禁（`tsc` + `eslint` + `test` + `vite build` + `check:docs`）：
+  ```bash
+  pnpm run verify
+  ```

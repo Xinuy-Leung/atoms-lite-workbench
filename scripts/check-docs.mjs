@@ -46,7 +46,7 @@ function parseEnvExampleKeys(filePath) {
   return keys;
 }
 
-function warnIfHandoffStale() {
+function warnIfRoadmapStale() {
   try {
     const raw = execSync('git status --porcelain', { cwd: ROOT, encoding: 'utf8' });
     const changed = raw
@@ -57,9 +57,9 @@ function warnIfHandoffStale() {
     const touchedCore = changed.some(
       (f) => f.startsWith('api/') || f.startsWith('functions/') || f.startsWith('src/hooks/') || f === 'src/lib/types.ts',
     );
-    const touchedHandoff = changed.includes('handoff.md');
-    if (touchedCore && !touchedHandoff) {
-      console.warn('[check:docs] 提示：检测到 api/functions/hooks/types 有未提交改动，提交前请确认是否需同步更新 handoff.md');
+    const touchedRoadmap = changed.includes('ROADMAP.md');
+    if (touchedCore && !touchedRoadmap) {
+      console.warn('[check:docs] 提示：检测到 api/functions/hooks/types 有未提交改动，提交前请确认是否需同步更新 ROADMAP.md');
     }
   } catch {
     // Non-git environment or git unavailable; skip hint.
@@ -86,5 +86,5 @@ if (missingInEnvExample.length || missingInReadme.length) {
   process.exit(1);
 }
 
-warnIfHandoffStale();
+warnIfRoadmapStale();
 console.log(`[check:docs] OK — 已核对 ${codeVars.length} 个环境变量与 .env.example / README.md 一致`);
