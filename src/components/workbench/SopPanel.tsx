@@ -20,10 +20,13 @@ import {
   Plus,
   Send,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Unlock,
   Wrench,
   XCircle,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   MAX_FIXES,
   MAX_SNAPSHOTS,
@@ -33,6 +36,7 @@ import {
 } from '@/hooks/useWorkbench';
 import { buildHandoff, planHandoff, qaHandoff } from '@/lib/agent';
 import { SCENARIOS, resolveFollowUps } from '@/lib/presets';
+import { recordUserFeedback, type FeedbackCategory } from '@/lib/telemetry';
 import type { IterationTurn, Snapshot } from '@/lib/types';
 import { Btn } from './Btn';
 import { PlanEditor } from './PlanEditor';
@@ -96,6 +100,43 @@ export function SopPanel({
   const planFallback = project.stageFallbacks?.plan;
   const buildFallback = project.stageFallbacks?.build;
   const fixFallback = project.stageFallbacks?.fix;
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, 'up' | 'down'>>({});
+  const [feedbackFormTurnId, setFeedbackFormTurnId] = useState<string | null>(null);
+  const [feedbackCategory, setFeedbackCategory] = useState<FeedbackCategory>('功能未实现');
+  const [feedbackComment, setFeedbackComment] = useState('');
+
+  const submitQuickUp = (t: IterationTurn, snap: Snapshot) => {
+    if (feedbackMap[t.id]) return;
+    recordUserFeedback({
+      rating: 'up',
+      projectId: project.id,
+      projectTitle: project.name,
+      version: snap.version,
+      turnIndex: t.index,
+      prompt: t.prompt.slice(0, 120),
+    });
+    setFeedbackMap((prev) => ({ ...prev, [t.id]: 'up' }));
+    setFeedbackFormTurnId(null);
+    toast.success('感谢反馈，已记录到系统监控中心');
+  };
+
+  const submitDownFeedback = (t: IterationTurn, snap: Snapshot) => {
+    recordUserFeedback({
+      rating: 'down',
+      category: feedbackCategory,
+      comment: feedbackComment.trim() || undefined,
+      projectId: project.id,
+      projectTitle: project.name,
+      version: snap.version,
+      turnIndex: t.index,
+      prompt: t.prompt.slice(0, 120),
+      recentError: project.runtimeErrors[0]?.message,
+    });
+    setFeedbackMap((prev) => ({ ...prev, [t.id]: 'down' }));
+    setFeedbackFormTurnId(null);
+    setFeedbackComment('');
+    toast.success('问题已上报，可在监控中心查看并复现');
+  };
 
   const historyTurns = turns.slice(0, -1);
   const currentTurn = turns[turns.length - 1] ?? null;
@@ -320,7 +361,74 @@ export function SopPanel({
             <GitCompare className="h-3 w-3" aria-hidden />
             对比变更
           </button>
+          <div className="ml-auto flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="结果有帮助"
+              disabled={Boolean(feedbackMap[t.id])}
+              onClick={() => submitQuickUp(t, snap)}
+              className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors ${
+                feedbackMap[t.id] === 'up'
+                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                  : 'border-white/[0.08] bg-[#27272A] text-zinc-400 hover:text-zinc-200 disabled:opacity-50'
+              }`}
+            >
+              <ThumbsUp className="h-3 w-3" aria-hidden />
+              {feedbackMap[t.id] === 'up' ? '已点赞' : ''}
+            </button>
+            <button
+              type="button"
+              aria-label="反馈问题"
+              disabled={Boolean(feedbackMap[t.id])}
+              onClick={() => setFeedbackFormTurnId((cur) => (cur === t.id ? null : t.id))}
+              className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors ${
+                feedbackMap[t.id] === 'down'
+                  ? 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                  : 'border-white/[0.08] bg-[#27272A] text-zinc-400 hover:text-zinc-200 disabled:opacity-50'
+              }`}
+            >
+              <ThumbsDown className="h-3 w-3" aria-hidden />
+              {feedbackMap[t.id] === 'down' ? '已上报' : ''}
+            </button>
+          </div>
         </div>
+        {feedbackFormTurnId === t.id && !feedbackMap[t.id] && (
+          <div className="mt-2.5 space-y-2 rounded-xl border border-white/[0.08] bg-[#161617] p-2.5 text-xs">
+            <div className="flex flex-wrap gap-1.5">
+              {(['页面打不开', '样式错乱', '功能未实现', '响应太慢', '其他'] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setFeedbackCategory(cat)}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] transition-colors ${
+                    feedbackCategory === cat
+                      ? 'bg-[#4F6BF6] text-white'
+                      : 'border border-white/[0.08] bg-[#242427] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={feedbackComment}
+                onChange={(e) => setFeedbackComment(e.target.value)}
+                placeholder="补充具体现象（可选）…"
+                aria-label="反馈问题描述"
+                className="h-7 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#1E1E20] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#4F6BF6]/60 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => submitDownFeedback(t, snap)}
+                className="h-7 shrink-0 rounded-full bg-[#4F6BF6] px-3 text-[11px] font-medium text-white hover:bg-[#5E78F8]"
+              >
+                提交
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   };

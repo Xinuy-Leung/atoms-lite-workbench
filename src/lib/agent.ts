@@ -1,5 +1,6 @@
 import { buildPresetPlan } from './presets';
 import { renderApp } from './appTemplates';
+import { recordAgentStep } from './telemetry';
 import type { AgentStepRequest, AgentStepResult, HandoffPacket, Plan, Project } from './types';
 
 export const PROVIDER = 'local-preset';
@@ -125,6 +126,7 @@ interface SseReadState {
   result: Partial<AgentStepResult> | null;
   chars: number;
   reasoningChars: number;
+  firstByteAt: number | null;
 }
 
 async function readSseStepResult(
@@ -153,6 +155,7 @@ async function readSseStepResult(
       if (eventName === 'status') {
         onProgress?.({ chars: 0, reasoningChars: 0, elapsedMs: 0, code: streamedCode, message: '已连接模型服务，等待首包响应…' });
       } else if (eventName === 'progress') {
+        if (state && state.firstByteAt === null) state.firstByteAt = Date.now();
         const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
         if (delta) streamedCode += delta;
         const chars = typeof parsed.chars === 'number' ? parsed.chars : streamedCode.length;
@@ -170,6 +173,7 @@ async function readSseStepResult(
               : '正在连接模型服务…';
         onProgress?.({ chars, reasoningChars, elapsedMs, code: streamedCode, message });
       } else if (eventName === 'result') {
+        if (state && state.firstByteAt === null) state.firstByteAt = Date.now();
         finalResult = parsed as Partial<AgentStepResult>;
         if (state) state.result = finalResult;
       }
@@ -205,9 +209,33 @@ export async function runAgentStep(
   onProgress?: (progress: AgentStepProgress) => void,
 ): Promise<AgentStepResult> {
   const startedAt = Date.now();
-  const sseState: SseReadState = { result: null, chars: 0, reasoningChars: 0 };
+  const sseState: SseReadState = { result: null, chars: 0, reasoningChars: 0, firstByteAt: null };
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
+
+  const emitTelemetry = (res: AgentStepResult): AgentStepResult => {
+    const scenarioName =
+      req.context.plan?.title ||
+      req.context.basePlan?.title ||
+      (req.requirement.includes('任务看板')
+        ? '团队轻量任务看板'
+        : req.requirement.includes('记账')
+          ? '个人收支记账助手'
+          : req.requirement.includes('签到')
+            ? '活动报名与签到管理'
+            : '自由输入需求');
+    recordAgentStep({
+      step: req.stepType,
+      durationMs: Math.max(1, Date.now() - startedAt),
+      ttftMs: sseState.firstByteAt !== null ? Math.max(1, sseState.firstByteAt - startedAt) : null,
+      status: res.fallback ? 'fallback' : 'ok',
+      chars: res.code?.length ?? (sseState.chars || JSON.stringify(res.plan ?? '').length),
+      mode: req.stepType === 'plan' ? 'plan' : 'build',
+      scenario: scenarioName,
+      reason: res.fallback ? res.notes : undefined,
+    });
+    return res;
+  };
 
   try {
     onProgress?.({ chars: 0, reasoningChars: 0, elapsedMs: 0, code: '', message: '正在发起代理请求…' });
@@ -224,7 +252,9 @@ export async function runAgentStep(
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
       const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
-      return localFallback(req, `${classifyHttpError(response.status, errBody)}（耗时 ${sec}s）`);
+      return emitTelemetry(
+        await localFallback(req, `${classifyHttpError(response.status, errBody)}（耗时 ${sec}s）`),
+      );
     }
 
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -234,9 +264,11 @@ export async function runAgentStep(
       data = await readSseStepResult(response.body, onProgress, sseState);
       if (!data) {
         const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
-        return localFallback(
-          req,
-          `长连接流式中断（耗时 ${sec}s，已接收正文 ${sseState.chars} 字符），可能触发云端网关时长限制`,
+        return emitTelemetry(
+          await localFallback(
+            req,
+            `长连接流式中断（耗时 ${sec}s，已接收正文 ${sseState.chars} 字符），可能触发云端网关时长限制`,
+          ),
         );
       }
     } else {
@@ -246,14 +278,14 @@ export async function runAgentStep(
     const tokens = typeof data.tokens === 'number' && Number.isFinite(data.tokens) ? data.tokens : undefined;
 
     if (data.fallback) {
-      return localFallback(req, data.notes, tokens ?? 0);
+      return emitTelemetry(await localFallback(req, data.notes, tokens ?? 0));
     }
 
     if (!isValidProxyResult(req.stepType, data)) {
-      return localFallback(req, '代理返回格式不完整，已切换本地兜底');
+      return emitTelemetry(await localFallback(req, '代理返回格式不完整，已切换本地兜底'));
     }
 
-    return {
+    return emitTelemetry({
       stepType: req.stepType,
       plan: data.plan,
       code: data.code,
@@ -261,17 +293,19 @@ export async function runAgentStep(
       notes: data.notes || '模型执行完成',
       tokens,
       fallback: false,
-    };
+    });
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     const msg = err instanceof Error ? err.message : String(err);
     const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
     const partialHint = sseState.chars > 0 ? `，已接收正文 ${sseState.chars} 字符` : '';
-    return localFallback(
-      req,
-      isAbort
-        ? `前端请求超时（>${CLIENT_TIMEOUT_MS}ms），已切换本地兜底`
-        : `长连接流式中断（耗时 ${sec}s${partialHint}：${msg}），可能触发云端网关时长限制`,
+    return emitTelemetry(
+      await localFallback(
+        req,
+        isAbort
+          ? `前端请求超时（>${CLIENT_TIMEOUT_MS}ms），已切换本地兜底`
+          : `长连接流式中断（耗时 ${sec}s${partialHint}：${msg}），可能触发云端网关时长限制`,
+      ),
     );
   } finally {
     window.clearTimeout(timer);

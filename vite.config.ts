@@ -12,6 +12,7 @@ import { reactHmrGuard } from './plugins/react-hmr-guard';
 import { webSdkEntityUpdateGuard } from './plugins/web-sdk-entity-update-guard';
 import { overviewHtmlPlaceholders, pageMetadata } from './plugins/overview-metadata';
 import { handleAgentStep, handleAgentStepStream, normalizeStepRequest } from './api/_lib/agentStepCore';
+import { normalizeTelemetryPayload, recordServerTelemetry } from './api/_lib/telemetryCore';
 
 process.env.VITE_APP_TITLE ??= process.env.OVERVIEW_TITLE ?? 'Atoms-Lite · 轻量 AI 应用生成工作台';
 process.env.VITE_APP_DESCRIPTION ??=
@@ -106,6 +107,47 @@ function agentStepDevProxy(mode: string): Plugin {
   };
 }
 
+function telemetryDevProxy(): Plugin {
+  return {
+    name: 'atoms-lite-telemetry-dev',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/api/telemetry', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+          return;
+        }
+        try {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) {
+            chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+          }
+          const raw = Buffer.concat(chunks).toString('utf8').trim();
+          const body = raw ? JSON.parse(raw) : null;
+          const normalized = normalizeTelemetryPayload(body);
+          if (!normalized) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Invalid telemetry payload' }));
+            return;
+          }
+          res.statusCode = 200;
+          res.end(JSON.stringify(recordServerTelemetry(normalized)));
+        } catch {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'Invalid JSON request body' }));
+        }
+      });
+    },
+  };
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
   const blogPrerenderRoutes = command === 'build' ? getBlogRoutes() : [];
@@ -113,6 +155,7 @@ export default defineConfig(({ command, mode }) => {
   return {
     plugins: [
       agentStepDevProxy(mode),
+      telemetryDevProxy(),
       overviewHtmlPlaceholders(),
       viteSourceLocator({
         prefix: 'mgx', // Prefix used to identify source locations; do not change.

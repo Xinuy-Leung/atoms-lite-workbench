@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useWorkbench } from '@/hooks/useWorkbench';
 import type { Viewport } from '@/hooks/useWorkbench';
+import { initGlobalTelemetryWatchers, recordPagePerf } from '@/lib/telemetry';
 import type { Snapshot } from '@/lib/types';
 import { HistoryDrawer } from '@/components/workbench/HistoryDrawer';
 import { HomePage } from '@/components/workbench/HomePage';
@@ -55,6 +56,21 @@ export default function Index() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyCompare, setHistoryCompare] = useState<{ base: number | null; target: number } | null>(null);
   const [waitingSec, setWaitingSec] = useState(0);
+
+  useEffect(() => {
+    initGlobalTelemetryWatchers(() => viewMode);
+  }, [viewMode]);
+
+  const viewPerfStartRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0);
+  useEffect(() => {
+    const start = viewPerfStartRef.current;
+    const raf = window.requestAnimationFrame(() => {
+      const elapsed = typeof performance !== 'undefined' ? performance.now() - start : 16;
+      recordPagePerf(viewMode, elapsed);
+      viewPerfStartRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [viewMode]);
 
   useEffect(() => {
     try {

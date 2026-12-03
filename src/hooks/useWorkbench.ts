@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { buildHandoff, planHandoff, qaHandoff, runAgentStep, type AgentStepProgress } from '@/lib/agent';
 import { injectFault, renderApp } from '@/lib/appTemplates';
 import { SCENARIOS, detectScenario, resolveFollowUps } from '@/lib/presets';
+import { recordQaGate, recordRuntimeError } from '@/lib/telemetry';
 import {
   SANDBOX_CHANNEL,
   evaluateAssertions,
@@ -525,6 +526,18 @@ export function useWorkbench() {
           durationMs: qaDuration,
         };
         const nextQaStatus: QaStatus = ok ? 'pass' : 'fail';
+        if (withTrace) {
+          recordQaGate({
+            pass: ok,
+            healed: snap.source === 'fix',
+            renderMs: r.renderMs,
+            errorCount: r.errors.length,
+            failedGates: assertions.filter((a) => a.status !== 'pass').map((a) => a.name),
+            scenario: p.plan?.title || p.name || '自由输入需求',
+            projectId: r.projectId,
+            version: r.version,
+          });
+        }
         const turns = withTrace
           ? updateTurnByVersion(p.turns, r.version, (t) => ({
               ...t,
@@ -584,7 +597,16 @@ export function useWorkbench() {
       const r = runRef.current;
       if (!r || data.runId !== r.runId) return;
       if (data.type === 'error') {
-        r.errors = [...r.errors, { message: String(data.payload.message ?? '未知错误'), source: data.payload.source }];
+        const msg = String(data.payload.message ?? '未知错误');
+        r.errors = [...r.errors, { message: msg, source: data.payload.source }];
+        recordRuntimeError({
+          source: 'sandbox_runtime',
+          message: msg,
+          stack: data.payload.source,
+          view: 'workspace',
+          projectId: r.projectId,
+          version: r.version,
+        });
         if (r.done) applyQa(r, false);
         else patch(r.projectId, () => ({ runtimeErrors: [...r.errors] }));
       } else if (data.type === 'ready') {

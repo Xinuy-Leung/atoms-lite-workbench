@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import BlogRoutes from './blog-routes';
 import Index from './pages/Index';
+import Monitor from './pages/Monitor';
 // MODULE_IMPORTS_START
 // MODULE_IMPORTS_END
 
@@ -12,6 +13,7 @@ const queryClient = new QueryClient();
 const AppRoutes = () => (
   <Routes>
     <Route path="/" element={<Index />} />
+    <Route path="/monitor" element={<Monitor />} />
     {/* <Route path="/blog/*" element={<BlogRoutes />} /> */}
     {/* MODULE_ROUTES_START */}
     {/* MODULE_ROUTES_END */}

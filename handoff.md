@@ -1,7 +1,7 @@
 # Atoms-Lite 阶段交接与检查点（Handoff）
 
-- **最近更新时间**：2026-12-03 15:39
-- **当前分支 / 基线**：`main`（基于 `f59bf34` 完成 Batch 1 视觉换肤、顶栏/骨架屏壳层对齐与 HTML Meta 清理）
+- **最近更新时间**：2026-12-03 16:01
+- **当前分支 / 基线**：`main`（基于 `d3585dd` 新增系统可观测与稳定性监控中心 `/monitor` 及服务端 `/api/telemetry`）
 - **目标对标官网**：https://atoms.dev/
 - **线上验证地址**：https://atoms.yueheng.online/
 - **基线契约**：[SPEC.md](./SPEC.md)、[AGENTS.md](./AGENTS.md)、[DESIGN.md](./DESIGN.md)
@@ -48,6 +48,12 @@
 - **顶栏双区对齐与轻量分享（`TopBar.tsx`、`Index.tsx`）**：TopBar 左侧与聊天栏宽度同步（`md:w-[400px] lg:w-[430px]`），将「历史」与折叠切换钮移至中缝处并补齐 Radix `Tooltip`；「在新标签页打开」「重跑沙箱」收归 TopBar 右侧，消除桌面端预览冗余副顶栏；新增本地运行态「分享」弹窗（导出 `.html` / 复制源码 / 新标签页预览）。
 - **暗色骨架屏与时间线微交互（`SandboxPanel.tsx`、`SopPanel.tsx`）**：首次生成与版本切换/重跑过渡期展示暖炭黑 `BuildingSkeleton` 骨架屏；`Follow-up` 改为输入区上方单行横向滚动胶囊（带右滑查看更多按钮），对话流上滑超 `120px` 显示浮动圆形回到底部按钮。
 - **实测验收（2026-12-03 15:39）**：`npm run verify` 全量通过；`dist/index.html` 已确认仅保留 `Atoms-Lite` 标题与描述、零 `debug`/`开发`/`data-mgx-overview` 残留；`ego-browser` 完成首页、工作台双区顶栏对齐、本地分享弹窗、聊天栏全屏折叠、单行 `Follow-up` 与 `BuildingSkeleton` 骨架屏 5 场景截图验收且零控制台错误（期间发现并顺手修复了构建态「关注中」徽标遮挡耗时计时及 900px 宽度下首页模板卡片尾行单字换行问题）。
+
+### 7. 系统可观测与稳定性监控中心（基于 `d3585dd`）
+- **三端轻量日志上报接口 `/api/telemetry`**：新增 `api/_lib/telemetryCore.ts`、`api/telemetry.ts`、`functions/api/telemetry.ts` 与 `vite.config.ts` 开发中间件，接收结构化性能、AI 链路、异常与用户反馈埋点并输出服务端日志。
+- **前端真实采集与独立环形缓冲（`src/lib/telemetry.ts`）**：在 `localStorage` 独立维护 `atoms_telemetry_v1`（200 事件 + 50 反馈上限）；接入 `Performance` API（TTFB / DOM Ready / 路由渲染 / Long Task）、全局 `window.error` & `unhandledrejection`、`src/lib/agent.ts`（TTFT / 耗时 / 降级）、`src/hooks/useWorkbench.ts`（QA 门禁与沙箱运行时异常）及 `SopPanel.tsx` 交付卡 `👍 / 👎` 用户反馈闭环。
+- **独立路由监控中心 `/monitor`（`src/pages/Monitor.tsx`、`src/App.tsx`）**：提供「产品运营与反馈」（一次通过率、含自愈可用率、模型直出率、满意度、场景分布与问题归因列表）与「研发稳定性与性能」（分视图页面性能、AI 链路耗时 P95/TTFT 与宿主/沙箱异常流）双视角，支持一键注入示例观测数据、导出诊断 JSON 与清空记录，并在 `HomePage.tsx` 与 `TopBar.tsx` 提供直达入口。
+- **实测验收（2026-12-03 16:01）**：`npm run verify` 全量通过；`ego-browser` 完成工作台交付卡提交用户反馈（`响应太慢`）、跳转 `/monitor` 验证「产品运营与反馈」及「研发稳定性与性能」双视图、真实页面性能采样与注入示例数据后零控制台报错验收，期间发现并修复了 900px 宽度下顶栏按钮折行问题。
 
 ## 二、当前开放待办（Open Items）
 

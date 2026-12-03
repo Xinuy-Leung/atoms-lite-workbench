@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Activity,
   ArrowLeft,
@@ -9,6 +10,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Gauge,
   History,
   Monitor,
   Radio,
@@ -327,6 +329,19 @@ export function TopBar({
                 </button>
               </TooltipTrigger>
               <TooltipContent side="bottom">关注模式：生成时自动切代码，完成后切回预览</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Link
+                  to="/monitor"
+                  aria-label="系统监控中心"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-[#1E1E20] text-zinc-300 transition-colors hover:bg-[#27272A] hover:text-white"
+                >
+                  <Gauge className="h-3.5 w-3.5 text-[#8FA4FF]" aria-hidden />
+                </Link>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">系统可观测与稳定性监控中心</TooltipContent>
             </Tooltip>
 
             <Tooltip>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArrowRight, CheckCircle2, FolderKanban, Hammer, ListChecks, Plus, Sparkles, Terminal, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Activity, ArrowRight, CheckCircle2, FolderKanban, Hammer, ListChecks, Plus, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { SCENARIOS } from '@/lib/presets';
 import type { Project } from '@/lib/types';
 import { MAX_SNAPSHOTS, RECOMMENDED_MAX_TURNS, type Workbench } from '@/hooks/useWorkbench';
@@ -138,14 +139,23 @@ export function HomePage({ wb, onEnterWorkspace }: HomePageProps) {
         </div>
 
         <div className="border-t border-white/[0.07] bg-[#111112] px-4 py-3 text-xs text-zinc-500">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-zinc-400">
               <Terminal className="h-3.5 w-3.5 text-[#8FA4FF]" aria-hidden />
               同源边缘代理
             </span>
-            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-              流式就绪
-            </span>
+            <div className="flex items-center gap-1.5">
+              <Link
+                to="/monitor"
+                className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#1E1E20] px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition-colors hover:bg-[#27272A] hover:text-white"
+              >
+                <Activity className="h-3 w-3 text-[#8FA4FF]" aria-hidden />
+                系统监控
+              </Link>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                流式就绪
+              </span>
+            </div>
           </div>
           <p className="mt-1.5 text-[11px] text-zinc-500">
             本地持久化 · 最多保留 {MAX_SNAPSHOTS} 个版本快照 · 单项目建议 3~{RECOMMENDED_MAX_TURNS} 轮增量迭代
@@ -164,9 +174,18 @@ export function HomePage({ wb, onEnterWorkspace }: HomePageProps) {
               </span>
               <span className="text-sm font-semibold">Atoms-Lite</span>
             </div>
-            <Btn variant="outline" className="h-7 px-3 text-[11px]" onClick={() => handleOpenProject(project.id)}>
-              进入工作台
-            </Btn>
+            <div className="flex items-center gap-1.5">
+              <Link
+                to="/monitor"
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-white/[0.08] bg-[#1E1E20] px-2.5 text-[11px] text-zinc-300 hover:text-white"
+              >
+                <Activity className="h-3 w-3 text-[#8FA4FF]" aria-hidden />
+                监控
+              </Link>
+              <Btn variant="outline" className="h-7 px-3 text-[11px]" onClick={() => handleOpenProject(project.id)}>
+                进入工作台
+              </Btn>
+            </div>
           </div>
 
           {/* Hero */}
