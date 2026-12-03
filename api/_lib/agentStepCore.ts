@@ -245,6 +245,9 @@ export function extractPlanDetailed(
       const scenario = VALID_SCENARIOS.has(rawScenario) ? rawScenario : detectScenario(requirement);
       const dataModel = toStringArray(parsed.dataModel ?? parsed.data_model ?? parsed.models);
       const constraints = toStringArray(parsed.constraints);
+      const followUps = Array.from(
+        new Set(toStringArray(parsed.followUps ?? parsed.follow_ups ?? parsed.suggestions)),
+      ).slice(0, 4);
 
       return {
         plan: {
@@ -254,6 +257,7 @@ export function extractPlanDetailed(
           features,
           dataModel: dataModel.length > 0 ? dataModel : ['Item { id, title, status, createdAt }'],
           constraints: constraints.length > 0 ? constraints : [...GLOBAL_CONSTRAINTS],
+          ...(followUps.length > 0 ? { followUps } : {}),
         },
       };
     } catch (err) {
@@ -305,14 +309,65 @@ export function extractHtml(raw: string): string | null {
   return html;
 }
 
+function buildCodePreviewSnippet(code: string, maxChars = 4000): string {
+  if (code.length <= maxChars) return code;
+  const head = code.slice(0, 2000);
+  const tail = code.slice(-1800);
+  return `${head}\n<!-- ... 中间省略 ${code.length - 3800} 字符 ... -->\n${tail}`;
+}
+
+function mergeIncrementalPlan(basePlan: Plan, requirement: string): Plan {
+  const addition = requirement.trim();
+  const nextFeatures =
+    addition && !basePlan.features.some((f) => f.includes(addition))
+      ? [...basePlan.features, `增量需求：${addition}`]
+      : [...basePlan.features];
+  return {
+    ...basePlan,
+    summary: addition ? `${basePlan.summary}（含增量：${addition.slice(0, 36)}）` : basePlan.summary,
+    features: nextFeatures,
+    dataModel: [...basePlan.dataModel],
+    constraints: [...basePlan.constraints],
+    followUps: undefined,
+  };
+}
+
 function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; content: string }> {
   const handoff = req.context?.handoff;
   const handoffBlock = handoff
     ? `\n上游交接摘要：${handoff.upstreamSummary}\n目标：${handoff.goal}\n锁定约束：\n- ${handoff.lockedConstraints.join('\n- ')}`
     : '';
+  const existingCode = (req.context?.code ?? '').trim();
+  const basePlan = req.context?.basePlan ?? null;
+  const turnsSummary = (req.context?.turnsSummary ?? []).filter(Boolean).slice(-4);
+  const turnsBlock = turnsSummary.length ? `\n最近迭代记录：\n- ${turnsSummary.join('\n- ')}` : '';
 
   if (req.stepType === 'plan') {
-    const inferredScenario = detectScenario(req.requirement);
+    const inferredScenario = basePlan?.scenario ?? detectScenario(req.requirement);
+    if (basePlan || existingCode) {
+      return [
+        {
+          role: 'system',
+          content: [
+            '你是资深 AI Native 产品架构师（PM & Architect）。当前处于【已有应用的增量迭代】阶段，请直接输出更新后的最终 JSON 规格，避免思考废话。',
+            '核心铁律：严禁丢弃原应用主体功能！必须在原基准方案与已有代码的基础上保留全部核心功能、数据模型与交互结构，仅将本轮增量诉求合并进 features（可扩充至 4~8 项）并同步更新 summary，保持 title 与 scenario 的连续性。',
+            '只输出合法 JSON 对象，字段：title (string), summary (string), scenario ("kanban"|"ledger"|"event"|"custom"), features (string[]), dataModel (string[]), constraints (string[]), followUps (string[]，3 条紧贴当前应用主题、尚未实现的下一步增量微调建议，每条 8~18 字，严禁重复历史迭代或已有 features 中的能力)。',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: [
+            basePlan ? `原基准方案：${JSON.stringify(basePlan)}` : '',
+            turnsBlock,
+            existingCode ? `当前已有源码片段：\n${buildCodePreviewSnippet(existingCode)}` : '',
+            `本轮增量修改需求：${req.requirement}`,
+            `参考场景：${inferredScenario}${handoffBlock}`,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+      ];
+    }
     return [
       {
         role: 'system',
@@ -326,6 +381,7 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
           '- features: string[]（3~6 项可落地的核心功能）',
           '- dataModel: string[]（1~3 条实体模型定义）',
           '- constraints: string[]（包含单文件内联、零外部 CDN、沙箱内存降级、390px 移动端适配）',
+          '- followUps: string[]（3 条紧贴当前应用主题、当前未包含但最值得接着迭代的微调建议，每条 8~18 字）',
         ].join('\n'),
       },
       {
@@ -352,6 +408,31 @@ function buildMessages(req: AgentStepRequest): Array<{ role: 'system' | 'user'; 
   ].join('\n');
 
   if (req.stepType === 'build') {
+    if (existingCode) {
+      const incrementalRules = [
+        '增量迭代输出约束（总代码控制在 <= 260 行 / <= 14000 字符，零注释、零解释）：',
+        '1. 必须基于【当前已有单文件 HTML 源码】做最小增量改写，100% 保留原有应用核心功能、数据结构、表单/按钮控件与既有交互逻辑（例如仅要求补充白色主题时，原有计时器/列表/校验等全部功能必须完整保留）。',
+        '2. 仅围绕本轮增量修改需求与更新后锁定方案调整或新增 CSS/HTML/JS，禁止推倒重写或删减既有能力。',
+        '3. 只输出完整单文件 HTML5（<!DOCTYPE html> 至 </html>），单一 <style> + <body> 底部单一 <script>，严格禁止任何外部 CDN、@import、<iframe>，localStorage 读写须用 try/catch 包裹并支持 390px 移动端。',
+      ].join('\n');
+      return [
+        {
+          role: 'system',
+          content: `极简全栈工程师（增量迭代模式）：在保留原应用全部既有功能的基础上精准落地本轮改动，输出完整可运行的单文件中文 HTML 应用。\n${incrementalRules}`,
+        },
+        {
+          role: 'user',
+          content: [
+            `本轮增量修改需求：${req.requirement}`,
+            `更新后的锁定方案：${JSON.stringify(compactPlan)}`,
+            turnsBlock,
+            `当前已有完整源码：\n${existingCode}`,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+      ];
+    }
     return [
       {
         role: 'system',
@@ -399,11 +480,16 @@ function buildFallbackResponse(
   const requirement = typeof req.requirement === 'string' ? req.requirement : '';
 
   if (req.stepType === 'plan') {
+    const plan = req.context?.basePlan
+      ? mergeIncrementalPlan(req.context.basePlan, requirement)
+      : buildPresetPlan(requirement);
     return {
       stepType: 'plan',
-      plan: buildPresetPlan(requirement),
+      plan,
       provider: 'local-preset',
-      notes: `${reason}，已降级生成结构化预设方案`,
+      notes: req.context?.basePlan
+        ? `${reason}，已保留原方案并合并增量诉求`
+        : `${reason}，已降级生成结构化预设方案`,
       tokens,
       fallback: true,
       durationMs,
@@ -793,6 +879,11 @@ async function executeAgentStep(
       },
     );
 
+    const isIncremental = Boolean(req.context?.code?.trim());
+    const overflowHint = isIncremental
+      ? '；增量迭代代码量超出单次输出窗口，建议回退上一版本、导出或新开项目'
+      : '';
+
     if (!content.trim()) {
       const diagSummary = [
         'empty_content',
@@ -813,7 +904,12 @@ async function executeAgentStep(
         reasoningChars > 0 && finishReason === 'length'
           ? '思考内容耗尽输出上限'
           : '模型返回为空';
-      return buildFallbackResponse(req, `${prefix}（${diagSummary}）`, startedAt, tokens ?? 0);
+      return buildFallbackResponse(
+        req,
+        `${prefix}（${diagSummary}）${finishReason === 'length' ? overflowHint : ''}`,
+        startedAt,
+        tokens ?? 0,
+      );
     }
 
     const provider = `llm:${model}`;
@@ -861,7 +957,7 @@ async function executeAgentStep(
       });
       return buildFallbackResponse(
         req,
-        `HTML 结构校验失败（invalid_html_output, len=${content.length}${finishReason ? `, finish=${finishReason}` : ''}）`,
+        `HTML 结构校验失败（invalid_html_output, len=${content.length}${finishReason ? `, finish=${finishReason}` : ''}）${finishReason === 'length' ? overflowHint : ''}`,
         startedAt,
         tokens ?? 0,
       );
@@ -886,9 +982,14 @@ async function executeAgentStep(
       errorType,
       detail: summary,
     });
+    const isIncremental = Boolean(req.context?.code?.trim());
+    const timeoutHint =
+      isIncremental && errorType === 'timeout'
+        ? '；增量迭代代码量超出单次输出窗口，建议回退上一版本、导出或新开项目'
+        : '';
     const reason =
       errorType === 'timeout'
-        ? `模型超时（>${timeoutMs}ms, timeout）`
+        ? `模型超时（>${timeoutMs}ms, timeout）${timeoutHint}`
         : `模型请求异常（${summary}）`;
     return buildFallbackResponse(req, reason, startedAt);
   } finally {

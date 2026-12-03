@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, CheckCircle2, FolderKanban, Hammer, ListChecks, Plus, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { SCENARIOS } from '@/lib/presets';
 import type { Project } from '@/lib/types';
-import type { Workbench } from '@/hooks/useWorkbench';
+import { MAX_SNAPSHOTS, RECOMMENDED_MAX_TURNS, type Workbench } from '@/hooks/useWorkbench';
 import { Btn } from './Btn';
 
 interface HomePageProps {
@@ -147,7 +147,9 @@ export function HomePage({ wb, onEnterWorkspace }: HomePageProps) {
               SSE Ready
             </span>
           </div>
-          <p className="mt-1 font-mono text-[10px] text-zinc-600">本地持久化 · 最多保留 5 个版本快照</p>
+          <p className="mt-1 font-mono text-[10px] text-zinc-600">
+            本地持久化 · 最多保留 {MAX_SNAPSHOTS} 个版本快照 · 单项目建议 3~{RECOMMENDED_MAX_TURNS} 轮增量迭代
+          </p>
         </div>
       </aside>
 

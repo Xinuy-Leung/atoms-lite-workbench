@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { buildHandoff, planHandoff, qaHandoff, runAgentStep, type AgentStepProgress } from '@/lib/agent';
 import { injectFault, renderApp } from '@/lib/appTemplates';
-import { SCENARIOS, detectScenario } from '@/lib/presets';
+import { SCENARIOS, detectScenario, resolveFollowUps } from '@/lib/presets';
 import {
   SANDBOX_CHANNEL,
   evaluateAssertions,
@@ -11,12 +11,16 @@ import {
   type SandboxMessage,
 } from '@/lib/sandbox';
 import type {
+  IterationMode,
+  IterationTurn,
   Plan,
   Project,
+  QaStatus,
   RuntimeError,
   Snapshot,
   StepType,
   TraceEntry,
+  TurnStepRecord,
   Workspace,
 } from '@/lib/types';
 
@@ -25,6 +29,16 @@ const STORAGE_DEBOUNCE_MS = 250;
 const RUN_TIMEOUT_MS = 8000;
 export const MAX_FIXES = 2;
 export const MAX_SNAPSHOTS = 5;
+export const RECOMMENDED_MAX_TURNS = 5;
+export const SOFT_CODE_CHAR_LIMIT = 16_000;
+
+interface IterationContext {
+  baseCode?: string;
+  basePlan?: Plan | null;
+  turnsSummary?: string[];
+  baseVersion?: number | null;
+  turnIndex?: number;
+}
 
 const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
@@ -43,10 +57,155 @@ function createProject(index: number): Project {
     runtimeErrors: [],
     assertions: pendingAssertions(),
     qaStatus: 'idle',
+    turns: [],
     traces: [],
     createdAt: now,
     updatedAt: now,
   };
+}
+
+function normalizeProjectTurns(p: Project): Project {
+  if (Array.isArray(p.turns) && p.turns.length > 0) {
+    const turns = p.turns.map((t, idx) => ({
+      ...t,
+      index: typeof t.index === 'number' && t.index > 0 ? t.index : idx + 1,
+      mode: t.mode === 'plan' ? ('plan' as const) : ('build' as const),
+      snapshotVersions: Array.isArray(t.snapshotVersions) ? Array.from(new Set(t.snapshotVersions)) : [],
+      status: t.status ?? 'done',
+    }));
+    return { ...p, turns };
+  }
+
+  const hasContent = Boolean(p.requirement.trim() || p.plan || p.snapshots.length > 0);
+  if (!hasContent) {
+    return { ...p, turns: [] };
+  }
+
+  const inferredStatus: IterationTurn['status'] =
+    p.stageFallbacks?.plan || p.stageFallbacks?.build
+      ? 'fallback'
+      : p.snapshots.length > 0
+        ? 'done'
+        : p.plan && !p.planConfirmed
+          ? 'waiting_plan'
+          : 'running';
+
+  const synthetic: IterationTurn = {
+    id: `turn-legacy-${p.id}`,
+    index: 1,
+    prompt: p.requirement.trim() || p.plan?.title || p.name,
+    mode: p.plan && !p.planConfirmed ? 'plan' : 'build',
+    baseVersion: null,
+    planSummary: p.plan ? `${p.plan.title}（${p.plan.features.length} 项功能）` : undefined,
+    snapshotVersions: p.snapshots.map((s) => s.version),
+    status: inferredStatus,
+    createdAt: p.createdAt,
+  };
+  return { ...p, turns: [synthetic] };
+}
+
+function updateLatestTurn(
+  turns: IterationTurn[] | undefined,
+  updater: (turn: IterationTurn) => IterationTurn,
+): IterationTurn[] {
+  const list = Array.isArray(turns) ? turns : [];
+  if (list.length === 0) return list;
+  return [...list.slice(0, -1), updater(list[list.length - 1])];
+}
+
+function updateTurnByVersion(
+  turns: IterationTurn[] | undefined,
+  version: number,
+  updater: (turn: IterationTurn) => IterationTurn,
+): IterationTurn[] {
+  const list = Array.isArray(turns) ? turns : [];
+  if (list.length === 0) return list;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].snapshotVersions.includes(version)) {
+      return [...list.slice(0, i), updater(list[i]), ...list.slice(i + 1)];
+    }
+  }
+  return updateLatestTurn(list, updater);
+}
+
+function clonePlanSnapshot(plan: Plan): Plan {
+  return {
+    ...plan,
+    features: [...plan.features],
+    dataModel: [...plan.dataModel],
+    constraints: [...plan.constraints],
+    ...(plan.followUps ? { followUps: [...plan.followUps] } : {}),
+  };
+}
+
+function upsertTurnStep(
+  steps: TurnStepRecord[] | undefined,
+  record: TurnStepRecord,
+): TurnStepRecord[] {
+  const list = Array.isArray(steps) ? steps : [];
+  if (record.step === 'plan' || record.step === 'build') {
+    const idx = list.findIndex((s) => s.step === record.step);
+    if (idx !== -1) {
+      return [...list.slice(0, idx), record, ...list.slice(idx + 1)];
+    }
+  }
+  return [...list, record];
+}
+
+function buildTurnSummary(
+  turn: IterationTurn,
+  plan: Plan | null,
+  snap: Snapshot | null,
+  qaStatus: QaStatus,
+  renderMs: number | null,
+  errorCount: number,
+): string {
+  const activePlan = turn.planSnapshot ?? plan;
+  const title = activePlan?.title || '应用';
+  const promptShort = turn.prompt.replace(/\s+/g, ' ').trim().slice(0, 32);
+  if (!snap) {
+    if (turn.status === 'waiting_plan' && activePlan) {
+      return `已为「${title}」拆解 ${activePlan.features.length} 项结构化功能，请在下方审批卡确认后点击「批准执行」。`;
+    }
+    return `正在处理「${promptShort}」…`;
+  }
+
+  const lines = snap.code.split('\n').length;
+  const featureHint = activePlan?.features.slice(0, 2).join('、') || title;
+  const body =
+    turn.baseVersion !== undefined && turn.baseVersion !== null
+      ? `已基于 v${turn.baseVersion} 完成增量迭代（v${snap.version}，共 ${lines} 行），在保留原有主体功能的基础上合入了「${promptShort}」。`
+      : `已完成「${title}」初始构建（v${snap.version}，共 ${lines} 行），覆盖 ${featureHint} 等 ${activePlan?.features.length ?? 0} 项核心功能。`;
+
+  if (qaStatus === 'pass') {
+    const perf = renderMs !== null ? `（首屏 ${renderMs} ms）` : '';
+    return `${body} 3/3 确定性质量门禁已通过${perf}，可在右侧直接交互预览、查看源码或对比版本 Diff。`;
+  }
+  if (qaStatus === 'fail') {
+    return `${body} 沙箱检测到 ${errorCount} 条运行异常，可点击下方「自愈修复」或在 Issue Report 中排查。`;
+  }
+  return `${body} 正在右侧沙箱进行质检，稍后可在预览区直接交互验证。`;
+}
+
+function formatTurnsSummary(turns: IterationTurn[] | undefined): string[] {
+  if (!Array.isArray(turns) || turns.length === 0) return [];
+  return turns.slice(-4).map((t) => {
+    const cleanPrompt = t.prompt.replace(/\s+/g, ' ').trim().slice(0, 80);
+    const modeLabel = t.mode === 'plan' ? 'Plan' : 'Build';
+    const verText = t.snapshotVersions.length > 0 ? ` → 产出 v${t.snapshotVersions.join(', v')}` : '';
+    return `第${t.index}轮（${modeLabel}）：${cleanPrompt}${verText}`;
+  });
+}
+
+function resolveTurnBaseCode(p: Project, turn?: IterationTurn): string | undefined {
+  if (!turn || turn.baseVersion === undefined || turn.baseVersion === null) return undefined;
+  const matched = p.snapshots.find((s) => s.version === turn.baseVersion);
+  if (matched) return matched.code;
+  const active = p.snapshots.find((s) => s.version === p.activeVersion);
+  if (active && !turn.snapshotVersions.includes(active.version)) {
+    return active.code;
+  }
+  return undefined;
 }
 
 function trimSnapshots(
@@ -76,7 +235,7 @@ function loadWorkspace(): Workspace {
       if (Array.isArray(ws.projects) && ws.projects.length > 0) {
         const projects = ws.projects.map((p) => {
           const normalized = trimSnapshots(p.snapshots, p.activeVersion);
-          return { ...p, ...normalized };
+          return normalizeProjectTurns({ ...p, ...normalized });
         });
         const activeId = projects.some((p) => p.id === ws.activeId) ? ws.activeId : projects[0].id;
         return { projects, activeId };
@@ -341,6 +500,8 @@ export function useWorkbench() {
         const ok = assertions.every((a) => a.status === 'pass');
         const summary = assertions.map((a) => `${a.name}${a.status === 'pass' ? '✓' : '✗'}`).join(' / ');
         const renderSuffix = r.renderMs !== null ? ` · 首屏 ${r.renderMs} ms` : '';
+        const qaDuration = r.renderMs ?? Math.max(1, Date.now() - r.startedAt);
+        const qaDetail = `${summary}${renderSuffix}`;
         const traces = withTrace
           ? [
               ...p.traces,
@@ -349,13 +510,29 @@ export function useWorkbench() {
                 `QA 质检 · v${r.version}`,
                 r.startedAt,
                 ok ? 'ok' : 'error',
-                `${summary}${renderSuffix}`,
+                qaDetail,
                 'sandbox',
-                { durationMs: r.renderMs ?? Math.max(1, Date.now() - r.startedAt) },
+                { durationMs: qaDuration },
               ),
             ]
           : p.traces;
-        return { assertions, qaStatus: ok ? 'pass' : 'fail', runtimeErrors: [...r.errors], traces };
+        const qaStep: TurnStepRecord = {
+          step: 'qa',
+          label: `03 QA 质检 · v${r.version}`,
+          status: ok ? 'ok' : 'error',
+          detail: qaDetail,
+          provider: 'sandbox',
+          durationMs: qaDuration,
+        };
+        const nextQaStatus: QaStatus = ok ? 'pass' : 'fail';
+        const turns = withTrace
+          ? updateTurnByVersion(p.turns, r.version, (t) => ({
+              ...t,
+              steps: upsertTurnStep(t.steps, qaStep),
+              assistantSummary: buildTurnSummary(t, p.plan, snap, nextQaStatus, r.renderMs, r.errors.length),
+            }))
+          : p.turns;
+        return { assertions, qaStatus: nextQaStatus, runtimeErrors: [...r.errors], traces, turns };
       });
     },
     [patch],
@@ -460,18 +637,46 @@ export function useWorkbench() {
       label: string,
       extra: Partial<Project> = {},
       autoHeal = false,
+      turnNote?: string,
+      buildStep?: TurnStepRecord,
     ) => {
       const p = wsRef.current.projects.find((item) => item.id === projectId);
       if (!p) return;
-      const version = p.snapshots.reduce((m, s) => Math.max(m, s.version), 0) + 1;
-      const snapshot: Snapshot = { version, label: `v${version} ${label}`, code, source, createdAt: Date.now() };
+      let resolvedVersion = p.snapshots.reduce((m, s) => Math.max(m, s.version), 0) + 1;
       patch(projectId, (cur) => {
-        const nextVersion = Math.max(version, cur.snapshots.reduce((m, s) => Math.max(m, s.version), 0) + 1);
-        const finalSnap = nextVersion === version ? snapshot : { ...snapshot, version: nextVersion, label: `v${nextVersion} ${label}` };
+        const nextVersion = cur.snapshots.reduce((m, s) => Math.max(m, s.version), 0) + 1;
+        resolvedVersion = nextVersion;
+        const finalSnap: Snapshot = {
+          version: nextVersion,
+          label: `v${nextVersion} ${label}`,
+          code,
+          source,
+          createdAt: Date.now(),
+        };
         const trimmed = trimSnapshots([...cur.snapshots, finalSnap], finalSnap.version, MAX_SNAPSHOTS);
-        return { ...trimmed, ...extra };
+        const baseTurns = extra.turns ?? cur.turns;
+        const effectivePlan = extra.plan ?? cur.plan;
+        const nextTurns = updateLatestTurn(baseTurns, (t) => {
+          const updatedSteps = buildStep ? upsertTurnStep(t.steps, buildStep) : t.steps;
+          const nextTurn: IterationTurn = {
+            ...t,
+            snapshotVersions: Array.from(new Set([...t.snapshotVersions, finalSnap.version])),
+            ...(updatedSteps ? { steps: updatedSteps } : {}),
+            ...(source === 'build'
+              ? {
+                  status: extra.stageFallbacks?.build ? ('fallback' as const) : ('done' as const),
+                  ...(turnNote ? { notes: turnNote } : {}),
+                }
+              : {}),
+          };
+          return {
+            ...nextTurn,
+            assistantSummary: buildTurnSummary(nextTurn, effectivePlan, finalSnap, 'running', null, 0),
+          };
+        });
+        return { ...trimmed, ...extra, turns: nextTurns };
       });
-      launch(projectId, version, true, autoHeal);
+      launch(projectId, resolvedVersion, true, autoHeal);
     },
     [launch, patch],
   );
@@ -528,6 +733,16 @@ export function useWorkbench() {
             stageFallbacks: withStageFallback(latest.stageFallbacks, 'fix', res.fallback, res.notes),
           },
           true,
+          undefined,
+          {
+            step: 'fix',
+            label: `03 QA ${isAuto ? '自动' : ''}自愈修复 #${attempt}`,
+            status: res.fallback ? 'fallback' : 'ok',
+            detail: res.notes,
+            provider: res.provider,
+            durationMs: Math.max(1, Date.now() - startedAt),
+            tokens: res.tokens,
+          },
         );
       } catch (e) {
         if (cancelTokenRef.current === token) {
@@ -560,7 +775,13 @@ export function useWorkbench() {
   }, [busy, executeFix, project.activeVersion, project.fixCount, project.id, project.qaStatus]);
 
   const executeBuildWithRetry = useCallback(
-    async (targetProjectId: string, requirement: string, plan: Plan, token: number) => {
+    async (
+      targetProjectId: string,
+      requirement: string,
+      plan: Plan,
+      token: number,
+      iterCtx?: IterationContext,
+    ) => {
       const maxAttempts = 2;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         if (attempt > 1) {
@@ -583,7 +804,15 @@ export function useWorkbench() {
             {
               stepType: 'build',
               requirement,
-              context: { plan, handoff: buildHandoff(plan) },
+              context: {
+                plan,
+                handoff: buildHandoff(plan, {
+                  baseVersion: iterCtx?.baseVersion,
+                  turnIndex: iterCtx?.turnIndex,
+                }),
+                ...(iterCtx?.baseCode ? { code: iterCtx.baseCode } : {}),
+                ...(iterCtx?.turnsSummary?.length ? { turnsSummary: iterCtx.turnsSummary } : {}),
+              },
             },
             makeProgressHandler('build'),
           );
@@ -599,16 +828,31 @@ export function useWorkbench() {
                 fallback: false,
               }),
             );
+            const snapLabel = iterCtx?.baseCode
+              ? '增量迭代'
+              : latest.snapshots.length
+                ? '重新构建'
+                : '初始构建';
             pushSnapshot(
               targetProjectId,
               resBuild.code,
               'build',
-              latest.snapshots.length ? '重新构建' : '初始构建',
+              snapLabel,
               {
                 fixCount: 0,
                 stageFallbacks: withStageFallback(latest.stageFallbacks, 'build', false, undefined, ['fix']),
               },
               true,
+              resBuild.notes,
+              {
+                step: 'build',
+                label: `02 Full-Stack Engineer · ${snapLabel}`,
+                status: 'ok',
+                detail: resBuild.notes,
+                provider: resBuild.provider,
+                durationMs: Math.max(1, Date.now() - buildStart),
+                tokens: resBuild.tokens,
+              },
             );
             return;
           }
@@ -630,8 +874,23 @@ export function useWorkbench() {
           }
 
           const finalNotes = `${resBuild.notes}（已自动重试 1 次）`;
+          const failStep: TurnStepRecord = {
+            step: 'build',
+            label: '02 Full-Stack Engineer · 构建重试仍失败',
+            status: 'fallback',
+            detail: finalNotes,
+            provider: resBuild.provider,
+            durationMs: Math.max(1, Date.now() - buildStart),
+            tokens: resBuild.tokens,
+          };
           patch(targetProjectId, (cur) => ({
             stageFallbacks: withStageFallback(cur.stageFallbacks, 'build', true, finalNotes, ['fix']),
+            turns: updateLatestTurn(cur.turns, (t) => ({
+              ...t,
+              status: 'fallback',
+              notes: finalNotes,
+              steps: upsertTurnStep(t.steps, failStep),
+            })),
             traces: [
               ...cur.traces,
               makeTrace('build', 'Full-Stack Engineer · 构建重试仍失败', buildStart, 'error', finalNotes, resBuild.provider, {
@@ -654,6 +913,7 @@ export function useWorkbench() {
           const errNote = `构建异常（${String(e)}，已自动重试 1 次）`;
           patch(targetProjectId, (cur) => ({
             stageFallbacks: withStageFallback(cur.stageFallbacks, 'build', true, errNote, ['fix']),
+            turns: updateLatestTurn(cur.turns, (t) => ({ ...t, status: 'fallback', notes: errNote })),
             traces: [
               ...cur.traces,
               makeTrace('build', 'Full-Stack Engineer · 构建重试仍异常', buildStart, 'error', errNote, 'local-preset'),
@@ -668,7 +928,11 @@ export function useWorkbench() {
   );
 
   const runPipeline = useCallback(
-    async (targetProjectId = project.id, requirementOverride?: string) => {
+    async (
+      targetProjectId = project.id,
+      requirementOverride?: string,
+      iterCtx?: IterationContext,
+    ) => {
       if (busyRef.current !== null) return;
       const p = wsRef.current.projects.find((item) => item.id === targetProjectId);
       if (!p) return;
@@ -689,7 +953,12 @@ export function useWorkbench() {
           {
             stepType: 'plan',
             requirement,
-            context: { handoff: planHandoff({ ...p, requirement }) },
+            context: {
+              handoff: planHandoff({ ...p, requirement }),
+              ...(iterCtx?.basePlan ? { basePlan: iterCtx.basePlan } : {}),
+              ...(iterCtx?.baseCode ? { code: iterCtx.baseCode } : {}),
+              ...(iterCtx?.turnsSummary?.length ? { turnsSummary: iterCtx.turnsSummary } : {}),
+            },
           },
           makeProgressHandler('plan'),
         );
@@ -699,10 +968,30 @@ export function useWorkbench() {
           throw new Error('未生成有效结构化方案');
         }
         const planFallbacked = Boolean(resPlan.fallback);
+        const planSummary = `${generatedPlan.title}（${generatedPlan.features.length} 项功能）`;
+        const planStep: TurnStepRecord = {
+          step: 'plan',
+          label: '01 PM & Architect · 结构化方案',
+          status: planFallbacked ? 'fallback' : 'ok',
+          detail: resPlan.notes,
+          provider: resPlan.provider,
+          durationMs: Math.max(1, Date.now() - planStart),
+          tokens: resPlan.tokens,
+        };
         patch(targetProjectId, (cur) => ({
+          name: cur.name.startsWith('未命名项目') ? generatedPlan!.title : cur.name,
           plan: generatedPlan,
           planConfirmed: !planFallbacked,
           stageFallbacks: withStageFallback(cur.stageFallbacks, 'plan', resPlan.fallback, resPlan.notes, ['build', 'fix']),
+          turns: updateLatestTurn(cur.turns, (t) => ({
+            ...t,
+            planSummary,
+            planSnapshot: clonePlanSnapshot(generatedPlan!),
+            ...(generatedPlan?.followUps?.length ? { followUps: [...generatedPlan.followUps] } : {}),
+            steps: upsertTurnStep(t.steps, planStep),
+            status: planFallbacked ? 'fallback' : 'running',
+            notes: planFallbacked ? resPlan.notes : t.notes,
+          })),
           traces: [
             ...cur.traces,
             makeTrace('plan', 'PM & Architect · 结构化方案', planStart, planFallbacked ? 'error' : 'ok', resPlan.notes, resPlan.provider, {
@@ -718,7 +1007,13 @@ export function useWorkbench() {
         }
       } catch (e) {
         if (cancelTokenRef.current === token) {
-          recordTrace(targetProjectId, makeTrace('plan', 'PM & Architect · 结构化方案', planStart, 'error', String(e), 'local-preset'));
+          patch(targetProjectId, (cur) => ({
+            turns: updateLatestTurn(cur.turns, (t) => ({ ...t, status: 'error', notes: String(e) })),
+            traces: [
+              ...cur.traces,
+              makeTrace('plan', 'PM & Architect · 结构化方案', planStart, 'error', String(e), 'local-preset'),
+            ],
+          }));
           toast.error('方案生成失败');
           updateBusy(null);
         }
@@ -727,18 +1022,22 @@ export function useWorkbench() {
 
       updateBusy('build');
       try {
-        await executeBuildWithRetry(targetProjectId, requirement, generatedPlan, token);
+        await executeBuildWithRetry(targetProjectId, requirement, generatedPlan, token, iterCtx);
       } finally {
         if (cancelTokenRef.current === token) {
           updateBusy(null);
         }
       }
     },
-    [executeBuildWithRetry, makeProgressHandler, patch, project.id, recordTrace, updateBusy],
+    [executeBuildWithRetry, makeProgressHandler, patch, project.id, updateBusy],
   );
 
   const runPlanStep = useCallback(
-    async (targetProjectId = project.id, requirementOverride?: string) => {
+    async (
+      targetProjectId = project.id,
+      requirementOverride?: string,
+      iterCtx?: IterationContext,
+    ) => {
       if (busyRef.current !== null) return;
       const p = wsRef.current.projects.find((item) => item.id === targetProjectId);
       if (!p) return;
@@ -756,26 +1055,64 @@ export function useWorkbench() {
           {
             stepType: 'plan',
             requirement,
-            context: { handoff: planHandoff({ ...p, requirement }) },
+            context: {
+              handoff: planHandoff({ ...p, requirement }),
+              ...(iterCtx?.basePlan ? { basePlan: iterCtx.basePlan } : {}),
+              ...(iterCtx?.baseCode ? { code: iterCtx.baseCode } : {}),
+              ...(iterCtx?.turnsSummary?.length ? { turnsSummary: iterCtx.turnsSummary } : {}),
+            },
           },
           makeProgressHandler('plan'),
         );
         if (cancelTokenRef.current !== token || wsRef.current.activeId !== p.id) return;
+        const nextPlan = res.plan ?? null;
+        const planSummary = nextPlan ? `${nextPlan.title}（${nextPlan.features.length} 项功能）` : undefined;
+        const planStep: TurnStepRecord = {
+          step: 'plan',
+          label: '01 PM & Architect · 结构化方案',
+          status: res.fallback ? 'fallback' : 'ok',
+          detail: res.notes,
+          provider: res.provider,
+          durationMs: Math.max(1, Date.now() - startedAt),
+          tokens: res.tokens,
+        };
         patch(p.id, (cur) => ({
-          plan: res.plan ?? null,
+          name: nextPlan && cur.name.startsWith('未命名项目') ? nextPlan.title : cur.name,
+          plan: nextPlan,
           planConfirmed: false,
           stageFallbacks: withStageFallback(cur.stageFallbacks, 'plan', res.fallback, res.notes),
-        }));
-        recordTrace(
-          p.id,
-          makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, res.fallback ? 'error' : 'ok', res.notes, res.provider, {
-            tokens: res.tokens,
-            fallback: res.fallback,
+          turns: updateLatestTurn(cur.turns, (t) => {
+            const updated: IterationTurn = {
+              ...t,
+              ...(planSummary ? { planSummary } : {}),
+              ...(nextPlan ? { planSnapshot: clonePlanSnapshot(nextPlan) } : {}),
+              ...(nextPlan?.followUps?.length ? { followUps: [...nextPlan.followUps] } : {}),
+              steps: upsertTurnStep(t.steps, planStep),
+              status: res.fallback ? 'fallback' : 'waiting_plan',
+              notes: res.notes,
+            };
+            return {
+              ...updated,
+              assistantSummary: buildTurnSummary(updated, nextPlan, null, 'idle', null, 0),
+            };
           }),
-        );
+          traces: [
+            ...cur.traces,
+            makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, res.fallback ? 'error' : 'ok', res.notes, res.provider, {
+              tokens: res.tokens,
+              fallback: res.fallback,
+            }),
+          ],
+        }));
       } catch (e) {
         if (cancelTokenRef.current === token) {
-          recordTrace(p.id, makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'error', String(e), 'local-preset'));
+          patch(p.id, (cur) => ({
+            turns: updateLatestTurn(cur.turns, (t) => ({ ...t, status: 'error', notes: String(e) })),
+            traces: [
+              ...cur.traces,
+              makeTrace('plan', 'PM & Architect · 结构化方案', startedAt, 'error', String(e), 'local-preset'),
+            ],
+          }));
           toast.error('方案生成失败');
         }
       } finally {
@@ -784,7 +1121,7 @@ export function useWorkbench() {
         }
       }
     },
-    [makeProgressHandler, patch, project.id, recordTrace, updateBusy],
+    [makeProgressHandler, patch, project.id, updateBusy],
   );
 
   const renderMs =
@@ -836,6 +1173,22 @@ export function useWorkbench() {
       healRunIdRef.current = null;
       updateBusy(null);
 
+      const mode = options?.mode ?? (autoRunRef.current ? 'build' : 'plan');
+      const turnMode: IterationMode = mode === 'plan' ? 'plan' : 'build';
+      const initialTurn: IterationTurn | null =
+        mode === 'none'
+          ? null
+          : {
+              id: uid(),
+              index: 1,
+              prompt: preset.requirement,
+              mode: turnMode,
+              baseVersion: null,
+              snapshotVersions: [],
+              status: 'running',
+              createdAt: Date.now(),
+            };
+
       let targetId = wsRef.current.activeId;
       if (options?.createNew) {
         const fresh = createProject(wsRef.current.projects.length + 1);
@@ -847,6 +1200,7 @@ export function useWorkbench() {
               name: preset.name,
               requirement: preset.requirement,
               scenario: preset.id,
+              turns: initialTurn ? [initialTurn] : [],
             },
             ...ws.projects,
           ],
@@ -859,15 +1213,16 @@ export function useWorkbench() {
           plan: null,
           planConfirmed: false,
           stageFallbacks: {},
+          turns: initialTurn ? [initialTurn] : p.turns ?? [],
           name: p.name.startsWith('未命名项目') || SCENARIOS.some((s) => s.name === p.name) ? preset.name : p.name,
         }));
       }
 
-      const mode = options?.mode ?? (autoRunRef.current ? 'build' : 'plan');
+      const iterCtx: IterationContext = { baseVersion: null, turnIndex: 1 };
       if (mode === 'build') {
-        void runPipeline(targetId, preset.requirement);
+        void runPipeline(targetId, preset.requirement, iterCtx);
       } else if (mode === 'plan') {
-        void runPlanStep(targetId, preset.requirement);
+        void runPlanStep(targetId, preset.requirement, iterCtx);
       }
     },
     clonePresetSample(presetId = 'ledger') {
@@ -901,6 +1256,39 @@ export function useWorkbench() {
           { durationMs: 1, fallback: false },
         ),
       ];
+      const clonedTurn: IterationTurn = {
+        id: uid(),
+        index: 1,
+        prompt: preset.requirement,
+        mode: 'build',
+        baseVersion: null,
+        planSummary: `${clonedPlan.title}（${clonedPlan.features.length} 项功能）`,
+        planSnapshot: clonePlanSnapshot(clonedPlan),
+        followUps: resolveFollowUps(preset.id, clonedPlan, [preset.requirement]),
+        steps: [
+          {
+            step: 'plan',
+            label: '01 PM & Architect · 克隆预设方案',
+            status: 'ok',
+            detail: '已克隆预置结构化方案并锁定',
+            provider: 'local-preset',
+            durationMs: 1,
+          },
+          {
+            step: 'build',
+            label: '02 Full-Stack Engineer · 秒开成品示例',
+            status: 'ok',
+            detail: '已秒开预置单文件应用',
+            provider: 'local-preset',
+            durationMs: 1,
+          },
+        ],
+        assistantSummary: `已为你秒开「${clonedPlan.title}」（v1，共 ${code.split('\n').length} 行），覆盖 ${clonedPlan.features.slice(0, 2).join('、')} 等 ${clonedPlan.features.length} 项预设能力，可在右侧直接交互预览或继续微调。`,
+        snapshotVersions: [1],
+        status: 'done',
+        notes: '秒开成品示例',
+        createdAt: now,
+      };
 
       const cur = wsRef.current.projects.find((p) => p.id === wsRef.current.activeId);
       const reuseBlank =
@@ -920,6 +1308,7 @@ export function useWorkbench() {
         assertions: pendingAssertions(),
         qaStatus: 'idle',
         stageFallbacks: {},
+        turns: [clonedTurn],
         traces: clonedTraces,
         updatedAt: now,
       };
@@ -945,6 +1334,16 @@ export function useWorkbench() {
         cur && !cur.requirement.trim() && !cur.plan && cur.snapshots.length === 0 && cur.traces.length === 0;
       const base = reuseBlank ? cur : createProject(wsRef.current.projects.length + 1);
       const scenario = detectScenario(cleaned);
+      const firstTurn: IterationTurn = {
+        id: uid(),
+        index: 1,
+        prompt: cleaned,
+        mode,
+        baseVersion: null,
+        snapshotVersions: [],
+        status: 'running',
+        createdAt: Date.now(),
+      };
 
       commitWorkspace((ws) => {
         const nextProject: Project = {
@@ -954,6 +1353,7 @@ export function useWorkbench() {
           plan: null,
           planConfirmed: false,
           stageFallbacks: {},
+          turns: [firstTurn],
           updatedAt: Date.now(),
         };
         return {
@@ -964,24 +1364,125 @@ export function useWorkbench() {
         };
       });
 
+      const iterCtx: IterationContext = { baseVersion: null, turnIndex: 1 };
       if (mode === 'build') {
-        void runPipeline(base.id, cleaned);
+        void runPipeline(base.id, cleaned, iterCtx);
       } else {
-        void runPlanStep(base.id, cleaned);
+        void runPlanStep(base.id, cleaned, iterCtx);
+      }
+    },
+    submitPrompt(text: string, modeOverride?: IterationMode) {
+      const cleaned = text.trim();
+      if (!cleaned || busyRef.current !== null) return;
+      const p = wsRef.current.projects.find((item) => item.id === project.id);
+      if (!p) return;
+
+      const mode: IterationMode = modeOverride ?? (autoRunRef.current ? 'build' : 'plan');
+      setAutoRun(mode === 'build');
+
+      const activeSnap = p.snapshots.find((s) => s.version === p.activeVersion) ?? null;
+      const priorTurns = p.turns ?? [];
+      const nextIndex = (priorTurns[priorTurns.length - 1]?.index ?? 0) + 1;
+      const baseVersion = activeSnap?.version ?? null;
+      const baseCode = activeSnap?.code;
+      const basePlan = activeSnap ? p.plan : null;
+      const turnsSummary = formatTurnsSummary(priorTurns);
+
+      const newTurn: IterationTurn = {
+        id: uid(),
+        index: nextIndex,
+        prompt: cleaned,
+        mode,
+        baseVersion,
+        snapshotVersions: [],
+        status: 'running',
+        createdAt: Date.now(),
+      };
+
+      patch(p.id, (cur) => ({
+        requirement: cleaned,
+        scenario: activeSnap ? cur.scenario : detectScenario(cleaned),
+        planConfirmed: false,
+        stageFallbacks: {},
+        turns: [...(cur.turns ?? []), newTurn],
+      }));
+
+      const iterCtx: IterationContext = {
+        baseCode,
+        basePlan,
+        turnsSummary,
+        baseVersion,
+        turnIndex: nextIndex,
+      };
+      if (mode === 'build') {
+        void runPipeline(p.id, cleaned, iterCtx);
+      } else {
+        void runPlanStep(p.id, cleaned, iterCtx);
       }
     },
     runPipeline() {
-      return runPipeline(project.id);
+      const p = wsRef.current.projects.find((item) => item.id === project.id);
+      if (!p) return Promise.resolve();
+      const turns = p.turns ?? [];
+      const currentTurn = turns[turns.length - 1];
+      const baseCode = resolveTurnBaseCode(p, currentTurn);
+      const basePlan = baseCode ? p.plan : null;
+      const turnsSummary = formatTurnsSummary(turns.slice(0, -1));
+      return runPipeline(p.id, p.requirement, {
+        baseCode,
+        basePlan,
+        turnsSummary,
+        baseVersion: currentTurn?.baseVersion ?? null,
+        turnIndex: currentTurn?.index ?? 1,
+      });
     },
     generatePlan() {
-      return runPlanStep(project.id);
+      const p = wsRef.current.projects.find((item) => item.id === project.id);
+      if (!p || busyRef.current !== null) return Promise.resolve();
+      const turns = p.turns ?? [];
+      if (turns.length === 0 && p.requirement.trim()) {
+        const activeSnap = p.snapshots.find((s) => s.version === p.activeVersion) ?? null;
+        const firstTurn: IterationTurn = {
+          id: uid(),
+          index: 1,
+          prompt: p.requirement.trim(),
+          mode: 'plan',
+          baseVersion: activeSnap?.version ?? null,
+          snapshotVersions: [],
+          status: 'running',
+          createdAt: Date.now(),
+        };
+        patch(p.id, () => ({ turns: [firstTurn] }));
+        return runPlanStep(p.id, p.requirement, {
+          baseCode: activeSnap?.code,
+          basePlan: activeSnap ? p.plan : null,
+          baseVersion: activeSnap?.version ?? null,
+          turnIndex: 1,
+        });
+      }
+      const currentTurn = turns[turns.length - 1];
+      const baseCode = resolveTurnBaseCode(p, currentTurn);
+      const basePlan = baseCode ? p.plan : null;
+      const turnsSummary = formatTurnsSummary(turns.slice(0, -1));
+      patch(p.id, (cur) => ({
+        turns: updateLatestTurn(cur.turns, (t) => ({ ...t, status: 'running', mode: 'plan' })),
+      }));
+      return runPlanStep(p.id, p.requirement, {
+        baseCode,
+        basePlan,
+        turnsSummary,
+        baseVersion: currentTurn?.baseVersion ?? null,
+        turnIndex: currentTurn?.index ?? 1,
+      });
     },
     updatePlan(plan: Plan) {
       patch(project.id, () => ({ plan }));
     },
-    confirmPlan() {
-      const plan = project.plan;
-      if (!plan) return;
+    async confirmPlan() {
+      if (busyRef.current !== null) return;
+      const p = wsRef.current.projects.find((item) => item.id === project.id);
+      const plan = p?.plan;
+      if (!p || !plan) return;
       const clean = (xs: string[]) => xs.map((x) => x.trim()).filter(Boolean);
       const cleaned: Plan = {
         ...plan,
@@ -994,23 +1495,90 @@ export function useWorkbench() {
         toast.error('方案至少需要一项功能');
         return;
       }
-      patch(project.id, () => ({ plan: cleaned, planConfirmed: true }));
-      toast.success('方案已确认并锁定，交接给 Full-Stack Engineer');
+
+      const existingTurns = p.turns ?? [];
+      const currentTurn: IterationTurn = existingTurns[existingTurns.length - 1] ?? {
+        id: uid(),
+        index: 1,
+        prompt: p.requirement.trim() || cleaned.title,
+        mode: 'plan',
+        baseVersion: null,
+        snapshotVersions: [],
+        status: 'running',
+        createdAt: Date.now(),
+      };
+      const baseCode = resolveTurnBaseCode(p, currentTurn);
+      const turnsSummary = formatTurnsSummary(existingTurns.slice(0, -1));
+      const planSummary = `${cleaned.title}（${cleaned.features.length} 项功能）`;
+
+      patch(p.id, (cur) => {
+        const curTurns = cur.turns && cur.turns.length > 0 ? cur.turns : [currentTurn];
+        return {
+          name: cur.name.startsWith('未命名项目') ? cleaned.title : cur.name,
+          plan: cleaned,
+          planConfirmed: true,
+          stageFallbacks: withStageFallback(cur.stageFallbacks, 'build', false, undefined, ['fix']),
+          turns: updateLatestTurn(curTurns, (t) => ({
+            ...t,
+            planSummary,
+            planSnapshot: clonePlanSnapshot(cleaned),
+            status: 'running',
+            notes: '方案已锁定，正在自动构建应用',
+          })),
+        };
+      });
+      toast.success('方案已批准锁定，自动接续 02 构建与 03 质检');
+
+      const token = ++cancelTokenRef.current;
+      healRunIdRef.current = null;
+      updateBusy('build');
+      try {
+        await executeBuildWithRetry(p.id, p.requirement, cleaned, token, {
+          baseCode,
+          turnsSummary,
+          baseVersion: currentTurn.baseVersion ?? null,
+          turnIndex: currentTurn.index,
+        });
+      } finally {
+        if (cancelTokenRef.current === token) {
+          updateBusy(null);
+        }
+      }
     },
     unlockPlan() {
       cancelTokenRef.current += 1;
       healRunIdRef.current = null;
       updateBusy(null);
-      patch(project.id, () => ({ planConfirmed: false }));
+      patch(project.id, (cur) => ({
+        planConfirmed: false,
+        turns: updateLatestTurn(cur.turns, (t) => ({
+          ...t,
+          status: cur.plan ? 'waiting_plan' : t.status,
+        })),
+      }));
     },
     async build() {
-      const p = project;
-      if (!p.planConfirmed || !p.plan) return;
+      const p = wsRef.current.projects.find((item) => item.id === project.id);
+      if (!p || !p.planConfirmed || !p.plan || busyRef.current !== null) return;
+      const turns = p.turns ?? [];
+      const currentTurn = turns[turns.length - 1];
+      const baseCode = resolveTurnBaseCode(p, currentTurn);
+      const turnsSummary = formatTurnsSummary(turns.slice(0, -1));
+
+      patch(p.id, (cur) => ({
+        turns: updateLatestTurn(cur.turns, (t) => ({ ...t, status: 'running' })),
+      }));
+
       const token = ++cancelTokenRef.current;
       healRunIdRef.current = null;
       updateBusy('build');
       try {
-        await executeBuildWithRetry(p.id, p.requirement, p.plan, token);
+        await executeBuildWithRetry(p.id, p.requirement, p.plan, token, {
+          baseCode,
+          turnsSummary,
+          baseVersion: currentTurn?.baseVersion ?? null,
+          turnIndex: currentTurn?.index ?? 1,
+        });
       } finally {
         if (cancelTokenRef.current === token) {
           updateBusy(null);
@@ -1018,8 +1586,8 @@ export function useWorkbench() {
       }
     },
     useFallbackBuild() {
-      const p = project;
-      if (!p.planConfirmed || !p.plan || busyRef.current !== null) return;
+      const p = wsRef.current.projects.find((item) => item.id === project.id);
+      if (!p || !p.planConfirmed || !p.plan || busyRef.current !== null) return;
       const startedAt = Date.now();
       const code = renderApp(p.plan);
       const note = '已手动启用兜底预设骨架';
@@ -1040,6 +1608,15 @@ export function useWorkbench() {
           stageFallbacks: withStageFallback(p.stageFallbacks, 'build', true, note, ['fix']),
         },
         false,
+        note,
+        {
+          step: 'build',
+          label: '02 Full-Stack Engineer · 兜底预设骨架',
+          status: 'fallback',
+          detail: note,
+          provider: 'local-preset',
+          durationMs: Math.max(1, Date.now() - startedAt),
+        },
       );
     },
     async fix() {

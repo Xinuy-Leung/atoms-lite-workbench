@@ -46,6 +46,7 @@ export function SandboxPanel({
   const [dismissedSig, setDismissedSig] = useState<string | null>(null);
 
   const switchedToCodeRef = useRef(false);
+  const wasStreamingBuildRef = useRef(false);
   const prevVersionRef = useRef<number | null>(activeSnapshot?.version ?? null);
   const prevProjectIdRef = useRef<string>(project.id);
 
@@ -54,17 +55,19 @@ export function SandboxPanel({
       prevProjectIdRef.current = project.id;
       prevVersionRef.current = activeSnapshot?.version ?? null;
       switchedToCodeRef.current = false;
+      wasStreamingBuildRef.current = false;
       setDismissedSig(null);
       setErrorsExpanded(false);
     }
   }, [activeSnapshot?.version, project.id]);
 
-  // Follow Mode: jump to Code when streaming starts; jump back to Preview when snapshot updates.
+  // Follow Mode: jump to Code when streaming starts; jump back to Preview when build/fix completes.
   useEffect(() => {
     if (busy !== 'build' && busy !== 'fix') {
       switchedToCodeRef.current = false;
       return;
     }
+    wasStreamingBuildRef.current = true;
     if (followMode && !switchedToCodeRef.current && stepProgress?.code) {
       switchedToCodeRef.current = true;
       onTabChange('source');
@@ -75,7 +78,10 @@ export function SandboxPanel({
     const curVer = activeSnapshot?.version ?? null;
     if (curVer !== null && curVer !== prevVersionRef.current) {
       prevVersionRef.current = curVer;
-      if (followMode) onTabChange('preview');
+      if (followMode && wasStreamingBuildRef.current) {
+        onTabChange('preview');
+      }
+      wasStreamingBuildRef.current = false;
     }
   }, [activeSnapshot?.version, followMode, onTabChange]);
 

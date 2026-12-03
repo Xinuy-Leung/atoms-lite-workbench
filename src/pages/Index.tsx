@@ -40,6 +40,7 @@ export default function Index() {
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>('sop');
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyCompare, setHistoryCompare] = useState<{ base: number | null; target: number } | null>(null);
   const [waitingSec, setWaitingSec] = useState(0);
 
   useEffect(() => {
@@ -66,8 +67,30 @@ export default function Index() {
   const enterWorkspace = useCallback(() => setViewMode('workspace'), []);
   const goHome = useCallback(() => {
     setHistoryOpen(false);
+    setHistoryCompare(null);
     setViewMode('home');
   }, []);
+
+  const openHistory = useCallback(() => {
+    setHistoryCompare(null);
+    setHistoryOpen(true);
+  }, []);
+
+  const openHistoryDiff = useCallback((base: number | null, target: number) => {
+    setHistoryCompare({ base, target });
+    setHistoryOpen(true);
+  }, []);
+
+  const inspectVersion = useCallback(
+    (version: number, targetTab: WorkspaceTab) => {
+      if (wb.project.activeVersion !== version) {
+        wb.actions.selectVersion(version);
+      }
+      setTab(targetTab);
+      setMobilePane('sandbox');
+    },
+    [wb.actions, wb.project.activeVersion],
+  );
 
   if (viewMode === 'home') {
     return <HomePage wb={wb} onEnterWorkspace={enterWorkspace} />;
@@ -87,7 +110,7 @@ export default function Index() {
         onToggleLeft={() => setLeftCollapsed((v) => !v)}
         mobilePane={mobilePane}
         onMobilePaneChange={setMobilePane}
-        onOpenHistory={() => setHistoryOpen(true)}
+        onOpenHistory={openHistory}
         onGoHome={goHome}
         onDownload={() => wb.activeSnapshot && downloadSnapshotHtml(wb.project.name, wb.activeSnapshot)}
       />
@@ -99,7 +122,14 @@ export default function Index() {
               mobilePane === 'sop' ? 'flex w-full' : 'hidden'
             } min-h-0 shrink-0 flex-col border-r border-zinc-800/80 md:flex md:w-[400px] lg:w-[430px]`}
           >
-            <SopPanel wb={wb} waitingSec={waitingSec} />
+            <SopPanel
+              wb={wb}
+              waitingSec={waitingSec}
+              onOpenHistory={openHistory}
+              onOpenHistoryDiff={openHistoryDiff}
+              onInspectVersion={inspectVersion}
+              onDownload={() => wb.activeSnapshot && downloadSnapshotHtml(wb.project.name, wb.activeSnapshot)}
+            />
           </aside>
         )}
 
@@ -115,7 +145,7 @@ export default function Index() {
             viewport={viewport}
             followMode={followMode}
             waitingSec={waitingSec}
-            onOpenHistory={() => setHistoryOpen(true)}
+            onOpenHistory={openHistory}
           />
         </section>
       </main>
@@ -124,10 +154,14 @@ export default function Index() {
         open={historyOpen}
         snapshots={wb.project.snapshots}
         activeVersion={wb.project.activeVersion}
+        initialCompare={historyCompare}
         busy={wb.busy !== null}
         onSelectVersion={wb.actions.selectVersion}
         onDownloadSnapshot={(snap) => downloadSnapshotHtml(wb.project.name, snap)}
-        onClose={() => setHistoryOpen(false)}
+        onClose={() => {
+          setHistoryOpen(false);
+          setHistoryCompare(null);
+        }}
       />
     </div>
   );

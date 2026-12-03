@@ -1,6 +1,34 @@
 export type ScenarioId = 'kanban' | 'ledger' | 'event' | 'custom';
 export type StepType = 'plan' | 'build' | 'fix';
 export type StageStatus = 'waiting' | 'ready' | 'running' | 'done' | 'fallback' | 'failed';
+export type IterationMode = 'build' | 'plan';
+
+export interface TurnStepRecord {
+  step: StepType | 'qa';
+  label: string;
+  status: 'ok' | 'fallback' | 'error';
+  detail: string;
+  provider: string;
+  durationMs: number;
+  tokens?: number;
+}
+
+export interface IterationTurn {
+  id: string;
+  index: number;
+  prompt: string;
+  mode: IterationMode;
+  baseVersion?: number | null;
+  planSummary?: string;
+  planSnapshot?: Plan;
+  steps?: TurnStepRecord[];
+  assistantSummary?: string;
+  followUps?: string[];
+  snapshotVersions: number[];
+  status: 'running' | 'waiting_plan' | 'done' | 'fallback' | 'error';
+  notes?: string;
+  createdAt: number;
+}
 
 export interface Plan {
   title: string;
@@ -9,6 +37,7 @@ export interface Plan {
   features: string[];
   dataModel: string[];
   constraints: string[];
+  followUps?: string[];
 }
 
 export interface Snapshot {
@@ -62,6 +91,7 @@ export interface Project {
   assertions: Assertion[];
   qaStatus: QaStatus;
   stageFallbacks?: Partial<Record<StepType, string>>;
+  turns?: IterationTurn[];
   traces: TraceEntry[];
   createdAt: number;
   updatedAt: number;
@@ -83,7 +113,9 @@ export interface AgentStepRequest {
   requirement: string;
   context: {
     plan?: Plan | null;
+    basePlan?: Plan | null;
     code?: string;
+    turnsSummary?: string[];
     errors?: RuntimeError[];
     attempt?: number;
     handoff?: HandoffPacket;

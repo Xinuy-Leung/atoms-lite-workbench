@@ -1,7 +1,7 @@
 # Atoms-Lite 阶段交接与检查点（Handoff）
 
-- **最近更新时间**：2026-12-03 14:02
-- **当前分支 / 基线**：`main`（基于 `1f16220` 完成前端两级壳层与交互升级、对标 [Atoms](https://atoms.dev/) 体验调优与 `err.cause` 诊断增强）
+- **最近更新时间**：2026-12-03 15:08
+- **当前分支 / 基线**：`main`（基于 `a410a16` 完成 V1+ 多轮增量闭环及 V1.2 对话体验对齐：动态 Follow-up、右用户/左 Agent 交付总结、历史全量只读回溯与版本卡直达）
 - **目标对标官网**：https://atoms.dev/
 - **线上验证地址**：https://atoms.yueheng.online/
 - **基线契约**：[SPEC.md](./SPEC.md)、[AGENTS.md](./AGENTS.md)、[DESIGN.md](./DESIGN.md)
@@ -32,15 +32,18 @@
   - 首页 3 张预置模板卡片与工作台预设胶囊统一联动当前选定的 `Build / Plan` 模式，点击即自动触发生成，并消除 `useWorkbench.ts` 中 `applyPreset` / `generatePlan` 的同步状态闭包滞后；
   - 新增项目删除（`deleteProject`）与桌面端预览「新标签页打开」（`Blob URL`）能力。
 
+### 5. V1+ 多轮增量迭代闭环与上下文限额软引导（基于 `a410a16`）
+- **`IterationTurn` 与 `Snapshot` 1:N 解耦**：`src/lib/types.ts` 新增 `IterationTurn`、`Project.turns?: IterationTurn[]` 与增量请求上下文字段（`basePlan`、`turnsSummary`）；`src/hooks/useWorkbench.ts` 的 `loadWorkspace` 对旧版 `localStorage` 数据懒合成首轮 `IterationTurn`，`pushSnapshot` 自动将新快照版本绑定到当前活跃轮次。
+- **审批自动接续与增量上下文透传**：`confirmPlan` 锁定方案后自动接续执行 `02 Build → 03 QA`；`api/_lib/agentStepCore.ts` 与 `src/lib/agent.ts` 区分全新生成与增量迭代，透传当前源码、`basePlan` 与最近 4 轮摘要，要求增量改写保留原应用主体功能并透出输出窗截断诊断。
+- **多轮时间线、Follow-up 直发与 5 轮软提醒**：`SopPanel.tsx` 改为历史轮次折叠时间线 + 当前活跃轮阶段卡，提交后清空输入框、有产物后隐藏空白预设胶囊，`Follow-up` 胶囊按当前 `Build / Plan` 模式直接发送；首页与工作台顶部前置展示 `迭代 N / 5 轮`，第 4 轮蓝色轻量预警，满 5 轮 / 16k 字符 / 截断时展示琥珀色软提醒与「查看历史 Diff / 导出当前 .html / 新建项目继续」快捷引导且不阻断后续发送。
+- **V1.2 对话体验对齐（基于 `a410a16`）**：
+  - **动态上下文 Follow-up**：`01 PLAN` 随方案动态产出 `followUps` 并在前端结合场景池与历史已发轮次去重（`resolveFollowUps`），消除每轮推荐雷同问题；
+  - **右用户 / 左 Agent 对话节奏与交付引导**：`SopPanel` 采用右对齐用户气泡 + 左对齐 `Atoms Agent` 回复（含可折叠 `已处理 N 步` 过程条、交付总结与带「预览 / 查看源码 / 对比变更」的版本交付卡）；
+  - **历史全量只读回溯与直达联动**：`IterationTurn` 记录只读 `planSnapshot`、`steps`、`assistantSummary` 与 `followUps`；支持在历史消息展开查看 01/02/03 过程与本轮方案功能清单，点击历史版本的「查看源码」直切 `Code` 视图（修复空闲切版被 Follow Mode 拽回问题），点击「对比变更」自动打开 `HistoryDrawer` 并定位对应 `base → target` 行级 Diff。
+- **实测验收（2026-12-03 15:08）**：`npm run verify` 全量通过；本地 `ego-browser` 完成 V1+ 五轮真实 LLM 闭环及 V1.2 对话体验对齐实测（动态 Follow-up 随看板场景生成且点击后自动淘汰防重复、右用户/左 Agent 交付总结与版本卡直达、历史轮次只读展开 01/02/03 过程轨迹与方案并直切 `v1` 只读源码及 `v1 → v2` 行级 Diff），截图验收全部通过。
+
 ## 二、当前开放待办（Open Items）
 
-- **下一阶段优先（V1+ 多轮迭代闭环，待审核轮次限额判断方案后实施）**：
-  - `IterationTurn` 与 `Snapshot` 1:N 解耦建模（`src/lib/types.ts`，向后兼容旧 `localStorage` 数据）；
-  - `01 批准执行`（`confirmPlan`）自动接续 `02 Build → 03 QA`；
-  - 工作台多轮对话时间线、提交后清空底部输入框、已有产物后隐藏无关空白预设切换按钮；
-  - `Follow-up` 快捷微调胶囊改为按当前 `Build / Plan` 模式一键直发；
-  - 服务端 `api/_lib/agentStepCore.ts` 区分新建与增量迭代 Prompt，透传 `activeSnapshot.code`、`basePlan` 与最近轮次摘要；
-  - 落地「建议 5 轮 / 源码字符阈值」前置提示、软提醒横幅与导出/新建引导（详见 `.tmp/handoffs/2026-12-03-v1-plus-iteration.md`）。
 - **工程加固（待办）**：
   - 补齐核心纯函数单元测试（`PLAN` JSON 提取、HTML 结构校验、确定性门禁）与 Playwright 主链路冒烟测试；
   - 按需清理初始脚手架遗留的未挂载页面（`src/pages/AuthCallback.tsx`、`src/pages/AuthError.tsx`、`src/blog-routes.tsx`）。

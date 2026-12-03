@@ -31,15 +31,36 @@ function guardScripts(code: string): string {
   return /<\/body>/i.test(stripped) ? stripped.replace(/<\/body>/i, `${guarded}</body>`) : stripped + guarded;
 }
 
+function mergeIncrementalPlan(basePlan: Plan, requirement: string): Plan {
+  const addition = requirement.trim();
+  const nextFeatures =
+    addition && !basePlan.features.some((f) => f.includes(addition))
+      ? [...basePlan.features, `增量需求：${addition}`]
+      : [...basePlan.features];
+  return {
+    ...basePlan,
+    summary: addition ? `${basePlan.summary}（含增量：${addition.slice(0, 36)}）` : basePlan.summary,
+    features: nextFeatures,
+    dataModel: [...basePlan.dataModel],
+    constraints: [...basePlan.constraints],
+    followUps: undefined,
+  };
+}
+
 async function localFallback(req: AgentStepRequest, reason?: string, tokens = 0): Promise<AgentStepResult> {
   await delay(260);
 
   if (req.stepType === 'plan') {
+    const plan = req.context.basePlan
+      ? mergeIncrementalPlan(req.context.basePlan, req.requirement)
+      : buildPresetPlan(req.requirement);
     return {
       stepType: 'plan',
-      plan: buildPresetPlan(req.requirement),
+      plan,
       provider: PROVIDER,
-      notes: reason || '已生成结构化方案',
+      notes: req.context.basePlan
+        ? reason || '已保留原方案并合并增量诉求'
+        : reason || '已生成结构化方案',
       tokens,
       fallback: true,
     };
@@ -258,19 +279,28 @@ export async function runAgentStep(
 }
 
 export function planHandoff(project: Project): HandoffPacket {
+  const turnCount = project.turns?.length ?? 0;
+  const activeSnap = project.snapshots.find((s) => s.version === project.activeVersion) ?? project.snapshots[project.snapshots.length - 1];
+  const isIncremental = Boolean(activeSnap && (turnCount > 1 || project.snapshots.length > 0));
   return {
     goal: project.requirement || '（尚未填写需求）',
     lockedConstraints: ['输出结构化方案：标题 / 摘要 / 功能 / 数据模型 / 约束', '方案需经用户确认后锁定'],
-    upstreamSummary: '用户原始需求（无上游产物）',
+    upstreamSummary: isIncremental && activeSnap
+      ? `基于已有版本 v${activeSnap.version} 增量迭代（第 ${Math.max(1, turnCount)} 轮）`
+      : '用户原始需求（无上游产物）',
   };
 }
 
-export function buildHandoff(plan: Plan | null): HandoffPacket {
+export function buildHandoff(plan: Plan | null, meta?: { baseVersion?: number | null; turnIndex?: number }): HandoffPacket {
+  const iterSuffix =
+    meta?.baseVersion !== undefined && meta?.baseVersion !== null
+      ? ` · 基于 v${meta.baseVersion} 增量迭代（第 ${meta.turnIndex ?? 1} 轮）`
+      : '';
   return {
     goal: plan ? `${plan.title}：${plan.summary}` : '等待 PM 方案确认',
     lockedConstraints: plan ? plan.constraints : [],
     upstreamSummary: plan
-      ? `已确认方案 · ${plan.features.length} 项功能 · 数据模型 ${plan.dataModel.join('；')}`
+      ? `已确认方案 · ${plan.features.length} 项功能 · 数据模型 ${plan.dataModel.join('；')}${iterSuffix}`
       : '无',
   };
 }

@@ -7,6 +7,7 @@ interface HistoryDrawerProps {
   open: boolean;
   snapshots: Snapshot[];
   activeVersion: number | null;
+  initialCompare?: { base: number | null; target: number } | null;
   busy: boolean;
   onSelectVersion: (version: number) => void;
   onDownloadSnapshot: (snapshot: Snapshot) => void;
@@ -75,6 +76,7 @@ export function HistoryDrawer({
   open,
   snapshots,
   activeVersion,
+  initialCompare,
   busy,
   onSelectVersion,
   onDownloadSnapshot,
@@ -87,12 +89,24 @@ export function HistoryDrawer({
 
   useEffect(() => {
     if (!open) return;
-    const latest = activeVersion ?? ordered[0]?.version ?? null;
+    const requestedTarget =
+      initialCompare && snapshots.some((s) => s.version === initialCompare.target)
+        ? initialCompare.target
+        : null;
+    const latest = requestedTarget ?? activeVersion ?? ordered[0]?.version ?? null;
     setTargetVersion(latest);
+    if (
+      requestedTarget !== null &&
+      initialCompare?.base !== undefined &&
+      (initialCompare.base === null || snapshots.some((s) => s.version === initialCompare.base))
+    ) {
+      setBaseVersion(initialCompare.base);
+      return;
+    }
     const idx = snapshots.findIndex((s) => s.version === latest);
     const prev = idx > 0 ? snapshots[idx - 1].version : null;
     setBaseVersion(prev);
-  }, [open, activeVersion, ordered, snapshots]);
+  }, [open, activeVersion, initialCompare, ordered, snapshots]);
 
   useEffect(() => {
     if (!open) return;

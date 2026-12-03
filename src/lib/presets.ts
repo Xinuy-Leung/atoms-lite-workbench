@@ -149,3 +149,135 @@ export function buildPresetPlan(requirement: string): Plan {
     constraints: [...GLOBAL_CONSTRAINTS],
   };
 }
+
+const FOLLOW_UP_POOL: Record<'kanban' | 'ledger' | 'event' | 'timer' | 'custom', string[]> = {
+  kanban: [
+    '补充按关键字搜索与负责人/优先级组合筛选',
+    '新增任务编辑弹窗、截止日期与逾期高亮',
+    '增加任务拖拽换列或一键归档已完成卡片',
+    '支持看板数据导出 JSON / Markdown 周报',
+    '补充浅色/白色主题切换与紧凑卡片视图',
+    '强化表单校验、空列引导与本地存储兜底',
+  ],
+  ledger: [
+    '增加预算上限设置与超支预警进度条',
+    '补充按月份筛选与关键字搜索流水记录',
+    '支持账单流水导出 CSV 与导入恢复',
+    '增加收支趋势折线或月度对比统计卡',
+    '补充浅色/白色主题切换与分类图标优化',
+    '强化金额输入校验、空状态引导与删除确认',
+  ],
+  event: [
+    '支持参会名单批量导入与导出签到表 CSV',
+    '新增按单位分组统计与签到二维码预览',
+    '补充签到成功音效反馈与大屏签到播报条',
+    '支持修改报名信息与已签到状态二次确认',
+    '补充浅色/白色主题切换与移动端单手签到',
+    '强化手机号格式校验与重复报名防呆提示',
+  ],
+  timer: [
+    '增加训练阶段 Web Audio 提示音与静音开关',
+    '支持保存多套自定义间歇训练方案并一键切换',
+    '补充历史训练完成记录与本周累计时长统计',
+    '增加浅色/白色主题切换与全屏大字专注模式',
+    '补充键盘快捷键（空格暂停/R 重置）与防误触锁',
+    '强化参数边界校验、空记录引导与存储异常兜底',
+  ],
+  custom: [
+    '补充关键字实时搜索与多维度状态筛选',
+    '新增浅色/白色主题切换与排版细节优化',
+    '增加核心记录编辑、清空确认与数据导出 JSON',
+    '补充操作统计概览卡与快捷键盘操作支持',
+    '优化 390px 移动端单列布局与触控按钮间距',
+    '强化表单输入校验提示、空状态引导与存储兜底',
+  ],
+};
+
+const TOPIC_KEYWORDS = [
+  '搜索',
+  '筛选',
+  '白色主题',
+  '浅色',
+  '深色',
+  '主题',
+  '导出',
+  'csv',
+  'json',
+  '移动端',
+  '390px',
+  '空状态',
+  '校验',
+  '预算',
+  '拖拽',
+  '归档',
+  '统计',
+  '图表',
+  '提示音',
+  '语音',
+  '快捷键',
+  '编辑',
+  '二维码',
+  '历史',
+  '记录',
+];
+
+function normalizeText(s: string): string {
+  return s.toLowerCase().replace(/[\s，,。.;；:：!！?？、\-_/（）()「」]+/g, '');
+}
+
+function isRedundantFollowUp(candidate: string, usedPrompts: string[]): boolean {
+  const normCand = normalizeText(candidate);
+  if (!normCand) return true;
+  for (const used of usedPrompts) {
+    const normUsed = normalizeText(used);
+    if (!normUsed) continue;
+    if (normUsed.includes(normCand) || normCand.includes(normUsed)) return true;
+    const candLow = candidate.toLowerCase();
+    const usedLow = used.toLowerCase();
+    for (const kw of TOPIC_KEYWORDS) {
+      if (candLow.includes(kw) && usedLow.includes(kw)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Resolves 3 non-redundant, context-aware follow-up prompts for the current project turn. */
+export function resolveFollowUps(
+  scenario: ScenarioId,
+  plan: Plan | null,
+  usedPrompts: string[],
+): string[] {
+  const combinedText = `${plan?.title ?? ''} ${plan?.summary ?? ''} ${(plan?.features ?? []).join(' ')} ${usedPrompts.join(' ')}`;
+  const poolKey: keyof typeof FOLLOW_UP_POOL =
+    scenario !== 'custom'
+      ? scenario
+      : /tabata|计时|倒计时|番茄|间歇|timer|pomodoro/i.test(combinedText)
+        ? 'timer'
+        : 'custom';
+
+  const result: string[] = [];
+  const seen = [...usedPrompts];
+
+  const tryPush = (raw: string) => {
+    const cleaned = raw.trim().replace(/^[+＋•\-\d.\s]+/, '');
+    if (!cleaned || result.length >= 3) return;
+    if (result.some((item) => normalizeText(item) === normalizeText(cleaned))) return;
+    if (isRedundantFollowUp(cleaned, seen)) return;
+    result.push(cleaned);
+    seen.push(cleaned);
+  };
+
+  for (const item of plan?.followUps ?? []) {
+    tryPush(item);
+  }
+  for (const item of FOLLOW_UP_POOL[poolKey]) {
+    tryPush(item);
+  }
+  for (const item of FOLLOW_UP_POOL.custom) {
+    tryPush(item);
+  }
+
+  return result.slice(0, 3);
+}
